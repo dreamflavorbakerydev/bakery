@@ -81,6 +81,6 @@ This is a local application, not a deployed ordering service. New order numbers 
 
 Set `DJANGO_DEBUG=0`, a private `DJANGO_SECRET_KEY`, and comma-separated `DJANGO_ALLOWED_HOSTS` (include `bakery.elaineanderic.com` when overriding the default host list). Non-debug mode requires an explicit secret and enables secure cookies, HTTPS redirect, and HSTS. Run `manage.py check --deploy` against the deployment configuration and arrange HTTPS before enabling those settings. Do not use Django's development server for deployment.
 
-The default `CSRF_TRUSTED_ORIGINS` includes `https://bakery.elaineanderic.com` for HTTPS form submissions through the bakery domain. Override with comma-separated `DJANGO_CSRF_TRUSTED_ORIGINS` if needed; each entry must include its scheme. CSRF cookies and form tokens remain required.
+The application always allows `dreamflavorbakery.com`, `www.dreamflavorbakery.com`, and its known Vercel hosts, including when `DJANGO_ALLOWED_HOSTS` is configured. Both `https://dreamflavorbakery.com` and `https://www.dreamflavorbakery.com` are always trusted for CSRF origin checks. The default also trusts `https://bakery.elaineanderic.com`; configure additional origins with comma-separated `DJANGO_CSRF_TRUSTED_ORIGINS`, including the scheme for each entry. CSRF cookies and form tokens remain required.
 
 Framework references: [Django 5.2 support](https://docs.djangoproject.com/en/6.0/releases/5.2/) and [Django permissions](https://docs.djangoproject.com/en/5.2/topics/auth/default/).

@@ -25,6 +25,8 @@ ALLOWED_HOSTS = [host.strip() for host in os.environ.get(
     'DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1],bakery.elaineanderic.com'
 ).split(',') if host.strip()]
 for vercel_host in (
+    'dreamflavorbakery.com',
+    'www.dreamflavorbakery.com',
     os.environ.get('VERCEL_URL'),
     os.environ.get('VERCEL_PROJECT_PRODUCTION_URL'),
     '.dream-flavor-bakery.vercel.app',
@@ -35,6 +37,9 @@ for vercel_host in (
 CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in os.environ.get(
     'DJANGO_CSRF_TRUSTED_ORIGINS', 'https://bakery.elaineanderic.com'
 ).split(',') if origin.strip()]
+for bakery_origin in ('https://dreamflavorbakery.com', 'https://www.dreamflavorbakery.com'):
+    if bakery_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(bakery_origin)
 INSTALLED_APPS = [
     'django.contrib.admin', 'django.contrib.auth', 'django.contrib.contenttypes',
     'django.contrib.sessions', 'django.contrib.messages', 'django.contrib.staticfiles',
