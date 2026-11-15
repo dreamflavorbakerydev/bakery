@@ -23,7 +23,7 @@ from bakery.views import office_required, paginate
 ENTITIES = {
     'customers': (m.Customer, forms.CustomerForm, 'Customers', ['customer_name', 'customer_code']),
     'locations': (m.CustomerLocation, forms.LocationForm, 'Customers', ['location_name', 'location_code', 'customer__customer_name']),
-    'products': (m.Product, forms.ProductForm, 'Products', ['product_name', 'sku', 'upc', 'internal_product_code']),
+    'products': (m.Product, forms.ProductForm, 'Products', ['product_name', 'sku', 'upc', 'internal_product_code', 'id_mappings__external_product_id']),
     'availability': (m.CustomerProduct, forms.CustomerProductForm, 'Product availability', ['product__product_name', 'customer__customer_name', 'customer_sku', 'vendor_id']),
     'overrides': (m.CustomerPriceOverride, forms.OverrideForm, 'Special prices', ['product__product_name', 'customer__customer_name', 'product__sku']),
     'delivery': (m.CustomerDeliveryRule, forms.DeliveryRuleForm, 'Delivery rules', ['customer__customer_name', 'location__location_name']),
@@ -282,7 +282,7 @@ def customer_editor(request, pk=None):
 @office_required
 def product_detail(request, pk):
     require_permission(request.user, 'view', m.Product)
-    product = get_object_or_404(m.Product.objects.select_related('source_record'), pk=pk)
+    product = get_object_or_404(m.Product.objects.select_related('source_record').prefetch_related('id_mappings'), pk=pk)
     prices = list(current_period(product.zone_prices.all(), timezone.localdate()).order_by('zone'))
     initial = {'effective_date': timezone.localdate()}
     for price in prices:

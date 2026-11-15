@@ -6,7 +6,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 
 
 def validate_timezone(value):
@@ -129,6 +129,19 @@ class Product(Timestamped):
 
     def __str__(self):
         return f'{self.product_name} ({self.internal_product_code})'
+
+
+class ProductIdMapping(Timestamped):
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='id_mappings')
+    external_product_id = models.CharField('Product ID', max_length=64, db_index=True)
+    sku = models.CharField(max_length=64, db_index=True)
+
+    class Meta:
+        ordering = ['external_product_id', 'sku']
+        constraints = [models.UniqueConstraint(fields=['external_product_id', 'sku'], name='unique_product_id_sku_mapping')]
+
+    def __str__(self):
+        return f'{self.external_product_id} / {self.sku}'
 
 
 class ProductSourceRecord(Timestamped):
@@ -284,6 +297,7 @@ class OrderItem(models.Model):
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='items')
     product = models.ForeignKey(Product, on_delete=models.PROTECT)
     quantity = models.PositiveIntegerField()
+    fulfilled_quantity = models.PositiveIntegerField(null=True, blank=True)
     unit_price = models.DecimalField(max_digits=12, decimal_places=2)
     line_total = models.DecimalField(max_digits=14, decimal_places=2)
     price_source = models.CharField(max_length=24)
@@ -298,8 +312,16 @@ class OrderItem(models.Model):
     notes = models.TextField(blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['order', 'product'], name='unique_order_product')]
+        constraints = [
+            models.UniqueConstraint(fields=['order', 'product'], name='unique_order_product'),
+            models.CheckConstraint(condition=Q(fulfilled_quantity__isnull=True) | Q(fulfilled_quantity__lte=F('quantity')),
+                                   name='fulfilled_quantity_within_ordered'),
+        ]
         indexes = [models.Index(fields=['product', 'required_production_date'])]
+
+    @property
+    def effective_quantity(self):
+        return self.quantity if self.fulfilled_quantity is None else self.fulfilled_quantity
 
 
 class OrderChangeLog(models.Model):

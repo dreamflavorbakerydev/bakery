@@ -127,6 +127,130 @@ def read_rows(path):
     return header, output
 
 
+def read_product_id_mapping_rows(path):
+    path = Path(path)
+
+    def normalized(value):
+        return ''.join(character.casefold() for character in str(value or '') if character.isalnum())
+
+    if path.suffix.lower() == '.csv':
+        header, rows = read_rows(path)
+        sheets = [(path.name, header, rows)]
+    elif path.suffix.lower() == '.xlsx':
+        workbook = load_workbook(path, read_only=True, data_only=False)
+        sheets = []
+        try:
+            for sheet in workbook.worksheets:
+                header_cells = next(sheet.iter_rows(min_row=1, max_row=1), ())
+                header = [str(cell.value or '').strip() for cell in header_cells]
+                columns = [normalized(value) for value in header]
+                if 'productid' in columns and 'sku' in columns:
+                    indexes = {name: columns.index(key) for name, key in (
+                        ('product_id', 'productid'), ('sku', 'sku'))}
+                    if 'productname' in columns:
+                        indexes['product_name'] = columns.index('productname')
+                    rows = []
+                    for row_number, cells in enumerate(sheet.iter_rows(min_row=2), 2):
+                        cells = list(cells)
+                        if all(cell.value in (None, '') for cell in cells):
+                            continue
+                        if any(index < len(cells) and cells[index].data_type == 'f' for index in indexes.values()):
+                            raise ImportFailure(f'{sheet.title} row {row_number}: formulas are not accepted in mapping fields.')
+                        values = {name: cells[index].value if index < len(cells) else None
+                                  for name, index in indexes.items()}
+                        rows.append((row_number, values))
+                    sheets.append((sheet.title, header, rows))
+        finally:
+            workbook.close()
+        if len(sheets) != 1:
+            raise ImportFailure('Workbook must contain exactly one sheet with Product ID and Sku columns.')
+    else:
+        raise ImportFailure('Supported files are .csv and .xlsx.')
+
+    sheet_name, header, rows = sheets[0]
+    columns = [normalized(value) for value in header]
+    if columns.count('productid') != 1 or columns.count('sku') != 1:
+        raise ImportFailure('Mapping file must have one Product ID column and one Sku column.')
+    indexes = {'product_id': columns.index('productid'), 'sku': columns.index('sku')}
+    if 'productname' in columns:
+        indexes['product_name'] = columns.index('productname')
+    if path.suffix.lower() == '.csv':
+        rows = [(row_number, {name: row.get(header[index]) for name, index in indexes.items()})
+                for row_number, row in rows]
+    return sheet_name, rows
+
+
+def _identifier_text(value, field):
+    if value in (None, ''):
+        return ''
+    if isinstance(value, bool):
+        raise ValueError(f'{field} must be a text identifier or whole number.')
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError(f'{field} must be a whole-number identifier.')
+        value = int(value)
+    return str(value).strip()
+
+
+def import_product_id_mappings(path, dry_run=False, source_name=None):
+    sheet_name, rows = read_product_id_mapping_rows(path)
+    report = ImportReport()
+    errors = []
+    seen = set()
+    with transaction.atomic():
+        for row_number, values in rows:
+            try:
+                product_id = _identifier_text(values.get('product_id'), 'Product ID')
+                sku = _identifier_text(values.get('sku'), 'Sku')
+                product_name = str(values.get('product_name') or '').strip()
+                if not sku:
+                    report.skipped += 1
+                    continue
+                if not product_id:
+                    raise ValueError('Product ID is required when Sku is present.')
+                key = (product_id, sku)
+                if key in seen:
+                    raise ValueError('Duplicate Product ID / Sku pair in this file.')
+                seen.add(key)
+
+                candidates = m.Product.objects.filter(sku=sku)
+                if product_name:
+                    named_candidates = candidates.filter(product_name__iexact=product_name)
+                    if named_candidates.exists():
+                        candidates = named_candidates
+                product = candidates.first() if candidates.count() == 1 else None
+                if product is None:
+                    if not candidates.exists():
+                        raise ValueError(f'No catalog product matches Sku {sku}.')
+                    raise ValueError(f'Sku {sku} matches multiple products; include an exact Product Name to disambiguate.')
+
+                mapping = m.ProductIdMapping.objects.filter(external_product_id=product_id, sku=sku).first()
+                if mapping and mapping.product_id != product.pk:
+                    raise ValueError(f'Product ID {product_id} / Sku {sku} is already linked to a different catalog product.')
+                before = snapshot(mapping) if mapping else {}
+                mapping = mapping or m.ProductIdMapping(product=product, external_product_id=product_id, sku=sku)
+                mapping.product = product
+                mapping.external_product_id = product_id
+                mapping.sku = sku
+                mapping.full_clean()
+                if before and before == snapshot(mapping):
+                    report.skipped += 1
+                    continue
+                mapping.save()
+                record_change(mapping, before, f'import:product_id_mappings:{Path(source_name or path).name}'[:255])
+                if before:
+                    report.updated += 1
+                else:
+                    report.inserted += 1
+            except (ValidationError, ValueError, InvalidOperation) as exc:
+                errors.append(f'{sheet_name} row {row_number}: {exc}')
+        if errors:
+            raise ImportFailure('No mappings committed.\n' + '\n'.join(errors))
+        if dry_run:
+            transaction.set_rollback(True)
+    return report
+
+
 def referenced(model, **lookup):
     try:
         return model.objects.get(**lookup)

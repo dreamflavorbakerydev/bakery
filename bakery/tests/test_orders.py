@@ -9,7 +9,9 @@ from django.test import Client
 from django.urls import reverse
 
 from bakery import models as m
-from bakery.services.orders import create_draft, submit_order, change_status
+from bakery.services.orders import (
+    create_draft, submit_order, change_status, update_fulfillment, FULFILLMENT_STATUSES,
+)
 from bakery.tests.test_foundation import FoundationFixture
 
 
@@ -210,6 +212,14 @@ class OrderingTests(FoundationFixture):
         self.assertContains(response, 'data-can-order="false"')
         self.assertContains(response, 'No delivery dates available.')
 
+    def test_new_order_shows_and_indexes_product_id_mapping(self):
+        self.product.sku = 'TEST-SKU-17'
+        self.product.save(update_fields=['sku'])
+        m.ProductIdMapping.objects.create(product=self.product, external_product_id='101', sku=self.product.sku)
+        response = self.client.get(reverse('order-new'), {'location': self.location.pk})
+        self.assertContains(response, 'Product ID 101')
+        self.assertRegex(response.content.decode(), r'data-search="[^"]*\b101\b[^"]*"')
+
     def test_no_products_zero_negative_fractional_quantities(self):
         for qty in (0, -1, 1.5, 100001):
             with self.subTest(qty=qty), self.assertRaises(ValidationError):
@@ -374,6 +384,148 @@ class OrderingTests(FoundationFixture):
         change_status(self.office, order.pk, m.OrderStatus.CONFIRMED)
         response = self.client.get(reverse('bake-plan'), {'date': '2026-10-05'})
         self.assertEqual(response.context['rows'][0]['units'], 30)
+
+    def fulfillment(self, order, amounts, user=None, **kwargs):
+        return update_fulfillment(user or self.office, order.pk, amounts,
+            expected_updated_at=kwargs.get('expected_updated_at', order.updated_at))
+
+    def test_fulfillment_reduces_totals_preserves_requested_quantity_and_price_and_can_restore(self):
+        order = submit_order(self.user, self.draft(5).pk)
+        line = order.items.get()
+        self.price.price = 100
+        self.price.save()
+        order = self.fulfillment(order, {line.pk: 2})
+        line.refresh_from_db()
+        self.assertEqual((line.quantity, line.fulfilled_quantity, line.effective_quantity), (5, 2, 2))
+        self.assertEqual((line.unit_price, line.line_total, order.subtotal, order.total), (21, 42, 42, 42))
+        change = order.changes.get(details__action='fulfillment_changed')
+        self.assertEqual((change.user, change.product, change.original_quantity, change.new_quantity),
+                         (self.office, self.product, 5, 2))
+        self.fulfillment(order, {line.pk: 2})
+        self.assertEqual(order.changes.filter(details__action='fulfillment_changed').count(), 1)
+        order = self.fulfillment(order, {line.pk: 5})
+        line.refresh_from_db()
+        self.assertIsNone(line.fulfilled_quantity)
+        self.assertEqual((line.effective_quantity, line.line_total, order.total), (5, 105, 105))
+
+    def test_fulfillment_zero_is_not_treated_as_no_override(self):
+        order = submit_order(self.user, self.draft(5).pk)
+        line = order.items.get()
+        order = self.fulfillment(order, {line.pk: 0})
+        line.refresh_from_db()
+        self.assertEqual((line.quantity, line.fulfilled_quantity, line.effective_quantity), (5, 0, 0))
+        self.assertEqual((line.line_total, order.subtotal, order.total), (0, 0, 0))
+        self.assertEqual(order.items.count(), 1)
+
+    def test_fulfillment_database_constraint_prevents_over_fulfillment(self):
+        from django.db import IntegrityError, transaction
+        order = submit_order(self.user, self.draft().pk)
+        line = order.items.get()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            m.OrderItem.objects.filter(pk=line.pk).update(fulfilled_quantity=line.quantity + 1)
+        line.refresh_from_db()
+        self.assertIsNone(line.fulfilled_quantity)
+
+    def test_fulfillment_recalculates_multiple_lines_and_rejects_invalid_batches_atomically(self):
+        m.CustomerProduct.objects.create(customer=self.customer, product=self.restricted)
+        m.ProductZonePrice.objects.create(product=self.restricted, zone=2, price=10, effective_date=date(2026, 1, 1))
+        order = create_draft(self.user, self.location.pk, self.delivery, {self.product.pk: 5, self.restricted.pk: 4})
+        order = submit_order(self.user, order.pk)
+        lines = {line.product_id: line for line in order.items.all()}
+        first, second = lines[self.product.pk], lines[self.restricted.pk]
+        for invalid in [-1, 5, 1.5, '2', True, None]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                self.fulfillment(order, {first.pk: 2, second.pk: invalid})
+        with self.assertRaises(ValidationError):
+            self.fulfillment(order, {first.pk: 2})
+        with self.assertRaises(ValidationError):
+            self.fulfillment(order, {first.pk: 2, second.pk: 1, -1: 0})
+        self.assertFalse(order.items.exclude(fulfilled_quantity=None).exists())
+        self.assertFalse(order.changes.filter(details__action='fulfillment_changed').exists())
+        order = self.fulfillment(order, {first.pk: 2, second.pk: 1})
+        self.assertEqual((order.subtotal, order.total), (52, 52))
+
+    def test_fulfillment_permissions_and_status_boundaries(self):
+        order = submit_order(self.user, self.draft().pk)
+        line = order.items.get()
+        for user in [self.user, self.production]:
+            with self.subTest(user=user.username), self.assertRaises(PermissionDenied):
+                self.fulfillment(order, {line.pk: 1}, user=user)
+        for status in m.OrderStatus.values:
+            m.Order.objects.filter(pk=order.pk).update(status=status)
+            order.refresh_from_db()
+            with self.subTest(status=status):
+                if status in FULFILLMENT_STATUSES:
+                    self.fulfillment(order, {line.pk: 1})
+                else:
+                    with self.assertRaises(ValidationError):
+                        self.fulfillment(order, {line.pk: 1})
+
+    def test_fulfillment_rejects_stale_form_without_losing_the_latest_update(self):
+        order = submit_order(self.user, self.draft(5).pk)
+        line = order.items.get()
+        old_timestamp = order.updated_at
+        with patch('django.utils.timezone.now', return_value=self.now + timedelta(seconds=1)):
+            self.fulfillment(order, {line.pk: 2})
+        with self.assertRaisesMessage(ValidationError, 'This order changed'):
+            self.fulfillment(order, {line.pk: 1}, expected_updated_at=old_timestamp)
+        line.refresh_from_db()
+        self.assertEqual((line.fulfilled_quantity, line.line_total), (2, 42))
+
+    def test_fulfillment_audit_failure_rolls_back_quantities_and_totals(self):
+        order = submit_order(self.user, self.draft(5).pk)
+        line = order.items.get()
+        with patch('bakery.models.OrderChangeLog.objects.bulk_create', side_effect=ValidationError('Audit failed')):
+            with self.assertRaises(ValidationError):
+                self.fulfillment(order, {line.pk: 2})
+        line.refresh_from_db()
+        order.refresh_from_db()
+        self.assertIsNone(line.fulfilled_quantity)
+        self.assertEqual((line.line_total, order.total), (105, 105))
+
+    def test_fulfillment_post_updates_customer_and_office_displays_bake_demand_and_keeps_reorder_original(self):
+        order = submit_order(self.user, self.draft(5).pk)
+        line = order.items.get()
+        self.client.force_login(self.office)
+        endpoint = reverse('order-fulfillment', args=[order.pk])
+        response = self.client.post(endpoint, {'updated_at': order.updated_at.isoformat(), f'fulfilled_{line.pk}': '2'})
+        self.assertRedirects(response, reverse('order-detail', args=[order.pk]))
+        for user in [self.office, self.user]:
+            self.client.force_login(user)
+            response = self.client.get(reverse('order-detail', args=[order.pk]))
+            self.assertContains(response, '2 case of 6')
+            self.assertContains(response, 'Originally ordered 5')
+            self.assertContains(response, '$42.00')
+            self.assertContains(response, 'Fulfillment: Test bread 5')
+            self.assertContains(response, 'Adjust fulfillment quantities', count=1 if user == self.office else 0)
+            self.assertContains(self.client.get(reverse('orders')), '$42.00')
+        self.client.force_login(self.office)
+        response = self.client.get(reverse('bake-plan'), {'date': '2026-10-05'})
+        self.assertEqual((response.context['rows'][0]['quantity'], response.context['units_total']), (2, 12))
+        response = self.client.get(reverse('order-new'), {'location': self.location.pk, 'reorder': order.pk})
+        self.assertEqual(response.context['form'][f'qty_{self.product.pk}'].value(), 5)
+
+    def test_fulfillment_post_denies_unprivileged_and_invalid_requests(self):
+        order = submit_order(self.user, self.draft(5).pk)
+        line = order.items.get()
+        endpoint = reverse('order-fulfillment', args=[order.pk])
+        data = {'updated_at': order.updated_at.isoformat(), f'fulfilled_{line.pk}': '2'}
+        for user in [self.user, self.production]:
+            self.client.force_login(user)
+            self.assertEqual(self.client.post(endpoint, data).status_code, 403)
+        self.client.force_login(self.office)
+        self.assertEqual(self.client.get(endpoint).status_code, 405)
+        for invalid in ['', '-1', '6', '1.5']:
+            response = self.client.post(endpoint, {**data, f'fulfilled_{line.pk}': invalid})
+            self.assertEqual(response.status_code, 400)
+            self.assertContains(response, 'order-fulfillment-editor" open', status_code=400)
+        for invalid_data in [{}, {**data, 'fulfilled_999999': '0'}, {f'fulfilled_{line.pk}': '2'}]:
+            self.assertEqual(self.client.post(endpoint, invalid_data).status_code, 400)
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.office)
+        self.assertEqual(csrf_client.post(endpoint, data).status_code, 403)
+        order.refresh_from_db()
+        self.assertEqual(order.total, 105)
 
     def test_invalid_dates_show_errors_without_unfiltered_data(self):
         submit_order(self.user, self.draft().pk)

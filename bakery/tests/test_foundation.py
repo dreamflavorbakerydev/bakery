@@ -19,7 +19,7 @@ from openpyxl import Workbook
 from bakery import models as m
 from bakery.services.access import customers_for, locations_for, orders_for, products_for
 from bakery.services.delivery import available_delivery_dates, required_production_date, rules_for, validate_delivery_date
-from bakery.services.imports import ImportFailure, import_master_data
+from bakery.services.imports import ImportFailure, import_master_data, import_product_id_mappings
 from bakery.services.pricing import PricingBook, resolve_price
 
 
@@ -281,6 +281,34 @@ class ImportTests(FoundationFixture):
         import_master_data('products', path)
         product = m.Product.objects.get(internal_product_code='00019')
         self.assertEqual(product.upc, '000123450000')
+
+    def test_product_id_mapping_import_preserves_pairs_and_resolves_duplicate_sku_by_name(self):
+        first = m.Product.objects.create(internal_product_code='DUP-A', product_name='Duplicate bread', sku='SHARED')
+        second = m.Product.objects.create(internal_product_code='DUP-B', product_name='Duplicate roll', sku='SHARED')
+        workbook = Workbook()
+        workbook.active.append(['Product ID', 'Product Name', 'Sku'])
+        workbook.active.append([101, 'Duplicate bread', 'SHARED'])
+        workbook.active.append([102, 'Duplicate roll', 'SHARED'])
+        path = Path(self.temp.name) / 'product-id-map.xlsx'
+        workbook.save(path)
+
+        report = import_product_id_mappings(path)
+        self.assertEqual((report.inserted, report.updated, report.skipped), (2, 0, 0))
+        self.assertEqual(m.ProductIdMapping.objects.get(external_product_id='101').product_id, first.pk)
+        self.assertEqual(m.ProductIdMapping.objects.get(external_product_id='102').product_id, second.pk)
+        self.assertEqual(import_product_id_mappings(path).skipped, 2)
+
+    def test_product_id_mapping_dry_run_does_not_save(self):
+        self.product.sku = '000123456789'
+        self.product.save(update_fields=['sku'])
+        workbook = Workbook()
+        workbook.active.append(['Product ID', 'Product Name', 'Sku'])
+        workbook.active.append(['000101', 'Test bread', '000123456789'])
+        path = Path(self.temp.name) / 'product-id-map.xlsx'
+        workbook.save(path)
+        report = import_product_id_mappings(path, dry_run=True)
+        self.assertEqual(report.inserted, 1)
+        self.assertFalse(m.ProductIdMapping.objects.exists())
 
     def test_numeric_excel_identifier_rejected(self):
         workbook = Workbook()

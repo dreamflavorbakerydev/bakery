@@ -62,8 +62,15 @@ class LocationAdmin(OfficeAdmin):
 @admin.register(m.Product)
 class ProductAdmin(OfficeAdmin):
     list_display = ['internal_product_code', 'product_name', 'category', 'pack_size', 'unit_of_measure', 'active']
-    search_fields = ['internal_product_code', 'product_name', 'upc']
+    search_fields = ['internal_product_code', 'product_name', 'upc', 'id_mappings__external_product_id']
     list_filter = ['active', 'category']
+
+
+@admin.register(m.ProductIdMapping)
+class ProductIdMappingAdmin(OfficeAdmin):
+    list_display = ['external_product_id', 'sku', 'product']
+    search_fields = ['external_product_id', 'sku', 'product__product_name']
+    autocomplete_fields = ['product']
 
 
 @admin.register(m.CustomerProduct)

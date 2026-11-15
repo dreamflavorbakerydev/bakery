@@ -115,6 +115,52 @@ TRANSITIONS = {
     m.OrderStatus.READY_TO_PICK: [m.OrderStatus.DELIVERED, m.OrderStatus.CANCELLED],
 }
 
+FULFILLMENT_STATUSES = frozenset({
+    m.OrderStatus.SUBMITTED, m.OrderStatus.CONFIRMED, m.OrderStatus.PRODUCTION,
+    m.OrderStatus.READY_TO_PICK, m.OrderStatus.PICKED, m.OrderStatus.LOADED,
+    m.OrderStatus.OUT_FOR_DELIVERY, m.OrderStatus.DELIVERED,
+})
+
+
+@retry_locked
+@transaction.atomic
+def update_fulfillment(user, pk, quantities, *, expected_updated_at):
+    if not is_office(user):
+        raise PermissionDenied
+    order = m.Order.objects.select_for_update().get(pk=pk)
+    if order.status not in FULFILLMENT_STATUSES:
+        raise ValidationError('Fulfillment can only be adjusted from Submitted through Delivered.')
+    if order.updated_at != expected_updated_at:
+        raise ValidationError('This order changed. Refresh the order before adjusting fulfillment.')
+    lines = list(order.items.select_for_update().all())
+    if set(quantities) != {line.pk for line in lines}:
+        raise ValidationError('The order items changed. Refresh the order and try again.')
+    for line in lines:
+        amount = quantities[line.pk]
+        if type(amount) is not int or not 0 <= amount <= line.quantity:
+            raise ValidationError(f'Fulfilled quantity for {line.product_name} must be a whole number from 0 to {line.quantity}.')
+    changed = []
+    logs = []
+    for line in lines:
+        amount = quantities[line.pk]
+        if amount == line.effective_quantity:
+            continue
+        logs.append(m.OrderChangeLog(order=order, product_id=line.product_id, user=user,
+            original_quantity=line.effective_quantity, new_quantity=amount,
+            details={'action': 'fulfillment_changed', 'product_name': line.product_name,
+                     'ordered_quantity': line.quantity}))
+        line.fulfilled_quantity = None if amount == line.quantity else amount
+        line.line_total = line.unit_price * amount
+        changed.append(line)
+    if changed:
+        m.OrderItem.objects.bulk_update(changed, ['fulfilled_quantity', 'line_total'])
+        total = sum((line.line_total for line in lines), Decimal('0'))
+        order.subtotal = order.total = total
+        order.updated_at = timezone.now()
+        order.save(update_fields=['subtotal', 'total', 'updated_at'])
+        m.OrderChangeLog.objects.bulk_create(logs)
+    return order
+
 
 @retry_locked
 @transaction.atomic

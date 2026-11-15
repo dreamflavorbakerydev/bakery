@@ -1,0 +1,27 @@
+{% if fulfillment_form.errors %}
+<div class="fulfillment-feedback" role="alert">{{ fulfillment_form.non_field_errors }}{{ fulfillment_form.updated_at.errors }}</div>
+{% endif %}
+{% if fulfillment_rows %}
+<details class="order-fulfillment-editor"{% if fulfillment_form.errors %} open{% endif %}>
+  <summary>Adjust fulfillment quantities</summary>
+  <p class="small muted">Enter the quantity you can supply for each product, in the same ordering units. Use 0 for unavailable items. Save to update the order and printed totals. Enter the original quantity to remove an override.</p>
+  <form method="post" action="{% url 'order-fulfillment' order.pk %}">
+    {% csrf_token %}{{ fulfillment_form.updated_at }}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Product</th><th>Ordered</th><th>Fulfilled</th></tr></thead>
+        <tbody>
+          {% for line, field in fulfillment_rows %}
+          <tr>
+            <td><strong>{{ line.product_name }}</strong><small>{{ line.customer_sku|default:line.product.sku|default:line.upc|default:'—' }}</small></td>
+            <td>{{ line.quantity }} {{ line.unit_of_measure }}{% if line.pack_size > 1 %} of {{ line.pack_size }}{% endif %}</td>
+            <td><label class="sr-only" for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{{ field.errors }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <button class="button primary" type="submit">Save fulfillment</button>
+  </form>
+</details>
+{% endif %}

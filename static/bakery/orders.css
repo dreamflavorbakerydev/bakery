@@ -18,3 +18,42 @@
 .order-products-heading,.order-catalog .order-product{grid-template-columns:minmax(0,1fr) 100px 190px 100px;gap:16px}.order-catalog .order-product{padding:9px 0}.order-product-info,.order-product-price,.order-line-total{min-width:0}.order-product-name{display:block;width:100%;padding:10px 0;border:0;background:none;text-align:left;color:var(--ink);font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.order-product-name:hover{color:var(--orange);text-decoration:underline}.order-product-details{grid-column:1/-1;padding:8px 12px;background:#f6f8f4;border-radius:6px}.order-product-details[hidden]{display:none}.order-product-details strong{font-size:13px}.order-product-details small{margin-bottom:0}.order-products-heading>span:nth-child(3){text-align:center}.order-product-price strong,.order-line-total output{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.order-catalog .quantity-control .errorlist{z-index:6;background:white}
 @media(max-width:1100px){.order-products-heading,.order-catalog .order-product{grid-template-columns:minmax(0,1fr) 72px 150px 80px;gap:10px}.order-catalog .quantity-control input.quantity-input{width:50px}.order-catalog .quantity-control{gap:3px}}
 @media(max-width:700px){.order-products-heading,.order-catalog .order-product{grid-template-columns:minmax(0,1fr) 52px 48px 58px;gap:6px}.order-products-heading{font-size:9px;letter-spacing:0;padding:10px 0}.order-catalog .order-product{padding:5px 0}.order-product-name{font-size:12px;min-height:44px}.order-product-price strong,.order-line-total output{font-size:11px}.order-catalog .quantity-control button{display:none}.order-catalog .quantity-control input.quantity-input{width:48px;min-height:44px;padding:6px 2px;font-size:13px;appearance:textfield;-moz-appearance:textfield}.order-catalog .quantity-control input::-webkit-inner-spin-button,.order-catalog .quantity-control input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.order-product-details{font-size:11px}}
+
+.order-fulfillment-editor{border-top:1px solid var(--line);margin-top:20px;padding-top:20px}
+.order-fulfillment-editor summary{cursor:pointer;font-size:14px;font-weight:600;margin-bottom:12px}
+.order-fulfillment-editor input[type=number]{width:100px;min-height:44px}
+.order-fulfillment-editor .button{margin-top:16px}
+.order-fulfillment-editor table{white-space:normal}
+.order-fulfillment-editor td{position:relative}
+.order-fulfillment-editor td:first-child{overflow-wrap:anywhere}
+.order-detail > .card > .table-wrap td:first-child{white-space:normal;overflow-wrap:anywhere;min-width:140px}
+
+@media print {
+  body:has(.order-detail){background:#fff}
+  .order-activity,.order-fulfillment-editor,.fulfillment-feedback,.order-detail .form-actions,main:has(> .order-detail) > .message{display:none!important}
+  .order-detail .page-heading{flex-direction:row;align-items:flex-start;gap:16px;margin-bottom:12px}
+  .order-detail .page-heading > div:first-child{min-width:0;overflow-wrap:anywhere}
+  .order-detail .heading-actions{width:auto;flex-shrink:0}
+  .order-detail .page-heading h1{font-size:20pt;margin:4px 0}
+  .order-detail .page-heading p{margin:4px 0;font-size:9pt}
+  .order-detail .order-status-summary{text-align:right}
+  .order-detail .order-status-updated{margin-top:4px;font-size:8pt}
+  .order-detail .review-banner{padding:8px 12px;margin-bottom:12px}
+  .order-detail .order-detail-overview{display:block;margin-bottom:12px}
+  .order-detail .account-details{grid-template-columns:110px minmax(0,1fr);gap:6px 12px;font-size:9pt}
+  .order-detail .account-details dt{margin:0}
+  .order-detail .account-details dd{overflow-wrap:anywhere}
+  .order-detail table{table-layout:fixed;white-space:normal}
+  .order-detail thead{display:table-header-group}
+  .order-detail tr{break-inside:avoid}
+  .order-detail th,.order-detail td{padding:6px 8px;font-size:9pt;overflow-wrap:anywhere}
+  .order-detail th{font-size:8pt;letter-spacing:0}
+  .order-detail th:first-child{width:31%}
+  .order-detail th:nth-child(2){width:14%}
+  .order-detail th:nth-child(3){width:17%}
+  .order-detail th:nth-child(4){width:12%}
+  .order-detail th:nth-child(5){width:12%}
+  .order-detail th:nth-child(6){width:14%}
+  .order-detail td small{margin:3px 0 0;font-size:8pt}
+  .order-detail .order-total{padding:10px 0;font-size:11pt;break-inside:avoid;break-before:avoid}
+}

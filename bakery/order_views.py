@@ -15,7 +15,9 @@ from django.views.decorators.http import require_GET, require_POST
 from bakery import models as m
 from bakery.services.access import locations_for, orders_for, is_office, is_production
 from bakery.services.delivery import available_delivery_dates
-from bakery.services.orders import create_draft, submit_order, change_status, TRANSITIONS
+from bakery.services.orders import (
+    create_draft, submit_order, change_status, update_fulfillment, TRANSITIONS, FULFILLMENT_STATUSES,
+)
 from bakery.services.pricing import PricingBook
 from bakery.services.catalog import catalog_links
 from bakery.services.notifications import has_new_orders, mark_orders_seen
@@ -40,6 +42,19 @@ class DateFilter(forms.Form):
     date = forms.DateField(required=False, widget=forms.DateInput(attrs={'type': 'date'}))
 
 
+class FulfillmentForm(forms.Form):
+    updated_at = forms.DateTimeField(widget=forms.HiddenInput)
+
+    def __init__(self, *args, order, lines, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.initial['updated_at'] = order.updated_at.isoformat()
+        for line in lines:
+            self.fields[f'fulfilled_{line.pk}'] = forms.IntegerField(
+                label=f'Fulfilled quantity for {line.product_name}', min_value=0, max_value=line.quantity,
+                initial=line.effective_quantity,
+                widget=forms.NumberInput(attrs={'min': 0, 'max': line.quantity, 'step': 1, 'inputmode': 'numeric'}))
+
+
 @login_required
 def new_order(request):
     locations = locations_for(request.user).filter(active=True, customer__active=True).select_related('customer')
@@ -57,6 +72,13 @@ def new_order(request):
     except ValidationError as exc:
         dates, error = [], '; '.join(exc.messages)
     links = catalog_links(location.customer)
+    mapped_ids = defaultdict(list)
+    for product_id, external_id in m.ProductIdMapping.objects.filter(
+        product_id__in=[link.product_id for link in links]
+    ).values_list('product_id', 'external_product_id'):
+        mapped_ids[product_id].append(external_id)
+    for link in links:
+        link.product.mapped_product_ids = mapped_ids[link.product_id]
     initial = {}
     reorder = request.GET.get('reorder')
     if reorder:
@@ -164,9 +186,41 @@ def order_notifications(request):
 @login_required
 def order_detail(request, pk):
     order = get_object_or_404(orders_for(request.user).select_related('customer', 'customer_location'), pk=pk)
+    return _order_detail_response(request, order)
+
+
+def _order_detail_response(request, order, fulfillment_form=None, status=200):
+    lines = list(order.items.select_related('product'))
     actions = [(status, m.OrderStatus(status).label) for status in TRANSITIONS.get(order.status, [])] if is_office(request.user) else []
-    return render(request, 'bakery/order_detail.html', {'order': order, 'lines': order.items.select_related('product'),
-        'actions': actions, 'changes': order.changes.select_related('user').order_by('-created_at')})
+    editable = is_office(request.user) and order.status in FULFILLMENT_STATUSES
+    if editable and fulfillment_form is None:
+        fulfillment_form = FulfillmentForm(order=order, lines=lines)
+    rows = [(line, fulfillment_form[f'fulfilled_{line.pk}']) for line in lines] if editable else []
+    return render(request, 'bakery/order_detail.html', {'order': order, 'lines': lines,
+        'actions': actions, 'changes': order.changes.select_related('user').order_by('-created_at'),
+        'fulfillment_form': fulfillment_form, 'fulfillment_rows': rows}, status=status)
+
+
+@require_POST
+@office_required
+def order_fulfillment(request, pk):
+    order = get_object_or_404(m.Order.objects.select_related('customer', 'customer_location'), pk=pk)
+    lines = list(order.items.all())
+    form = FulfillmentForm(request.POST, order=order, lines=lines)
+    if any(key.startswith('fulfilled_') and key not in form.fields for key in request.POST):
+        form.add_error(None, 'The order items changed. Refresh the order and try again.')
+    if form.is_valid():
+        try:
+            update_fulfillment(request.user, pk,
+                {line.pk: form.cleaned_data[f'fulfilled_{line.pk}'] for line in lines},
+                expected_updated_at=form.cleaned_data['updated_at'])
+        except ValidationError as exc:
+            form.add_error(None, exc)
+            order.refresh_from_db()
+        else:
+            messages.success(request, 'Fulfillment quantities and order totals updated.')
+            return redirect('order-detail', pk=pk)
+    return _order_detail_response(request, order, fulfillment_form=form, status=400)
 
 
 @require_POST
@@ -213,10 +267,10 @@ def bake_plan(request):
             'unit': item.unit_of_measure, 'units_per_tray': item.units_per_tray, 'quantity': 0,
             'approval_quantity': 0, 'units': 0, 'orders': set(), 'customers': set(), 'delivery_dates': set()})
         if item.order.requires_approval:
-            row['approval_quantity'] += item.quantity
+            row['approval_quantity'] += item.effective_quantity
         else:
-            row['quantity'] += item.quantity
-            row['units'] += item.quantity * item.pack_size
+            row['quantity'] += item.effective_quantity
+            row['units'] += item.effective_quantity * item.pack_size
         row['orders'].add(item.order_id)
         row['customers'].add(item.order.customer_id)
         row['delivery_dates'].add(item.order.requested_delivery_date)

@@ -12,7 +12,7 @@ from bakery.services.catalog import product_is_available
 
 
 class ImportForm(forms.Form):
-    kind = forms.ChoiceField(label='Data type', choices=[('nelson', 'Nelson workbook · products + all zone prices')] + [(key, key.replace('_', ' ').title()) for key in SCHEMAS])
+    kind = forms.ChoiceField(label='Data type', choices=[('product_id_mappings', 'Product ID / SKU mapping workbook'), ('nelson', 'Nelson workbook · products + all zone prices')] + [(key, key.replace('_', ' ').title()) for key in SCHEMAS])
     effective_date = forms.DateField(label='Nelson price effective date', required=False, initial=timezone.localdate,
         widget=forms.DateInput(attrs={'type': 'date'}))
     file = forms.FileField(label='CSV or Excel file')

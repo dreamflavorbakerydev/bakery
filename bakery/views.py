@@ -130,14 +130,17 @@ def customers(request):
 def products(request):
     query = request.GET.get('q', '').strip()
     records = m.Product.objects.select_related('source_record').prefetch_related(Prefetch('zone_prices',
-        queryset=current_period(m.ProductZonePrice.objects.all(), timezone.localdate()).order_by('zone'), to_attr='current_prices'))
+        queryset=current_period(m.ProductZonePrice.objects.all(), timezone.localdate()).order_by('zone'), to_attr='current_prices'),
+        'id_mappings')
     category = request.GET.get('category', '')
     if category:
         records = records.filter(category=category)
     if request.GET.get('review') == '1':
         records = records.exclude(source_record__review_notes='').filter(source_record__isnull=False)
     if query:
-        records = records.filter(Q(product_name__icontains=query) | Q(internal_product_code__icontains=query) | Q(upc__icontains=query) | Q(sku__icontains=query))
+        records = records.filter(Q(product_name__icontains=query) | Q(internal_product_code__icontains=query) |
+            Q(upc__icontains=query) | Q(sku__icontains=query) |
+            Q(id_mappings__external_product_id__icontains=query)).distinct()
     columns = {
         'product': Lower('product_name'),
         'sku': Coalesce(NullIf('sku', Value('')), NullIf('upc', Value('')), 'internal_product_code'),
@@ -153,6 +156,7 @@ def products(request):
     for product in page:
         by_zone = {price.zone: price.price for price in product.current_prices}
         product.display_prices = [by_zone.get(zone) for zone in range(1, 4)]
+        product.display_product_ids = ', '.join(mapping.external_product_id for mapping in product.id_mappings.all())
     return render(request, 'bakery/products.html', {'page': page, 'q': query, **sorting,
         'categories': m.Product.objects.order_by('category').values_list('category', flat=True).distinct(),
         'category': category, 'product_count': m.Product.objects.count(),
@@ -165,7 +169,10 @@ def catalog(request, pk):
     links = products_for(request.user, customer)
     query = request.GET.get('q', '').strip()
     if query:
-        links = [link for link in links if query.casefold() in ' '.join((link.product.product_name,
+        product_ids = set(m.ProductIdMapping.objects.filter(
+            product_id__in=[link.product_id for link in links],
+            external_product_id__icontains=query).values_list('product_id', flat=True))
+        links = [link for link in links if link.product_id in product_ids or query.casefold() in ' '.join((link.product.product_name,
             link.product.upc, link.product.internal_product_code, link.customer_sku, link.vendor_id,
             link.customer_product_name, link.product.sku)).casefold()]
     page = paginate(request, links)
@@ -197,7 +204,9 @@ def price_records(request):
     query = request.GET.get('q', '').strip()
     prices = m.ProductZonePrice.objects.select_related('product').order_by('product__product_name', 'zone', '-effective_date')
     if query:
-        prices = prices.filter(Q(product__product_name__icontains=query) | Q(product__internal_product_code__icontains=query) | Q(product__sku__icontains=query))
+        prices = prices.filter(Q(product__product_name__icontains=query) |
+            Q(product__internal_product_code__icontains=query) | Q(product__sku__icontains=query) |
+            Q(product__id_mappings__external_product_id__icontains=query)).distinct()
     prices, sorting = sort_records(request, prices, {
         'product': Lower('product__product_name'), 'zone': 'zone', 'ordering': 'price',
         'retail': 'retail_price', 'return': 'return_price', 'effective': 'effective_date', 'expires': 'expiration_date',
@@ -217,7 +226,10 @@ def import_data(request):
                 temporary = Path(target.name)
                 for chunk in upload.chunks():
                     target.write(chunk)
-            if form.cleaned_data['kind'] == 'nelson':
+            if form.cleaned_data['kind'] == 'product_id_mappings':
+                from bakery.services.imports import import_product_id_mappings
+                report = import_product_id_mappings(temporary, form.cleaned_data['dry_run'], source_name=upload.name)
+            elif form.cleaned_data['kind'] == 'nelson':
                 report, duplicates = import_nelson(temporary, form.cleaned_data['effective_date'],
                     form.cleaned_data['dry_run'], source_name=upload.name, actor=request.user)
                 if duplicates:
