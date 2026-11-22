@@ -207,7 +207,7 @@ def customer_editor(request, pk=None):
         location = get_object_or_404(m.CustomerLocation, pk=request.GET['location'], customer=customer)
     location = location or m.CustomerLocation(customer=customer, location_code='MAIN')
     require_permission(request.user, 'change' if location.pk else 'add', m.CustomerLocation)
-    contact_fields = ('address', 'city', 'state', 'zip', 'phone')
+    contact_fields = ('address', 'city', 'state', 'zip', 'phone', 'email')
     customer_before = snapshot(customer) if customer.pk else {}
     location_before = snapshot(location) if location.pk else {}
     original_name = customer.customer_name
@@ -422,7 +422,7 @@ def user_edit(request, pk):
                                   'roles': list(original.groups.values_list('name', flat=True))}
                         person = form.save()
                         role = form.cleaned_data['role']
-                        named_roles = person.groups.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'CUSTOMER'])
+                        named_roles = person.groups.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'ACCOUNTING', 'CUSTOMER'])
                         person.groups.remove(*named_roles)
                         person.groups.add(role)
                         m.MasterDataChange.objects.create(model_name='auth.User', record_key=str(person.pk),

@@ -10,6 +10,7 @@ from django.db.models import Sum
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
 
 from bakery import models as m
@@ -85,6 +86,9 @@ def new_order(request):
         if not reorder.isdigit():
             raise Http404
         prior = get_object_or_404(orders_for(request.user), pk=reorder, customer_location=location)
+        custom_cake = m.CakeRequest.objects.filter(order=prior).first()
+        if custom_cake:
+            return redirect(reverse('cake-new') + f'?repeat={custom_cake.pk}')
         allowed = {link.product_id for link in links}
         removed = []
         for line in prior.items.all():
@@ -197,6 +201,7 @@ def _order_detail_response(request, order, fulfillment_form=None, status=200):
         fulfillment_form = FulfillmentForm(order=order, lines=lines)
     rows = [(line, fulfillment_form[f'fulfilled_{line.pk}']) for line in lines] if editable else []
     return render(request, 'bakery/order_detail.html', {'order': order, 'lines': lines,
+        'custom_cake': m.CakeRequest.objects.filter(order=order).first(),
         'actions': actions, 'changes': order.changes.select_related('user').order_by('-created_at'),
         'fulfillment_form': fulfillment_form, 'fulfillment_rows': rows}, status=status)
 
@@ -261,9 +266,10 @@ def bake_plan(request):
     base = m.OrderItem.objects.filter(order__status__in=active)
     items = base.filter(**{field: selected}).select_related('product', 'order') if not form.errors else base.none()
     grouped = {}
+    cake_by_product = dict(m.CakeRequest.objects.filter(order__status__in=active).values_list('product_id', 'pk'))
     for item in items:
         key = (item.product_id, item.pack_size, item.unit_of_measure, item.units_per_tray)
-        row = grouped.setdefault(key, {'product': item.product, 'pack_size': item.pack_size,
+        row = grouped.setdefault(key, {'product': item.product, 'cake_request_id': cake_by_product.get(item.product_id), 'pack_size': item.pack_size,
             'unit': item.unit_of_measure, 'units_per_tray': item.units_per_tray, 'quantity': 0,
             'approval_quantity': 0, 'units': 0, 'orders': set(), 'customers': set(), 'delivery_dates': set()})
         if item.order.requires_approval:

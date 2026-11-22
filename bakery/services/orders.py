@@ -156,8 +156,9 @@ def update_fulfillment(user, pk, quantities, *, expected_updated_at):
         m.OrderItem.objects.bulk_update(changed, ['fulfilled_quantity', 'line_total'])
         total = sum((line.line_total for line in lines), Decimal('0'))
         order.subtotal = order.total = total
+        order.fulfillment_revision += 1
         order.updated_at = timezone.now()
-        order.save(update_fields=['subtotal', 'total', 'updated_at'])
+        order.save(update_fields=['subtotal', 'total', 'updated_at', 'fulfillment_revision'])
         m.OrderChangeLog.objects.bulk_create(logs)
     return order
 

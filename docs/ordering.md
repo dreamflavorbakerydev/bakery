@@ -1,5 +1,7 @@
 # Customer orders and bake demand
 
+Delivered orders can be downloaded from the central **Accounting / Billing** tab, individually or as complete filtered batches with all line items. See [accounting exports](accounting.md) for formats, NetSuite references, roles, and automatic download history.
+
 Customers select an assigned active location, a permitted future delivery date, and quantities from their assigned products. Search and plus/minus controls work on phone and desktop. Review saves a draft; submission checks access, product availability, delivery rules, and prices again. Submitted orders cannot be edited by customers. Reorder copies quantities to a new order, uses current prices for its chosen delivery date, and warns about unavailable products.
 
 Prices are resolved for the requested delivery date: a dated customer override wins over the customer's required zone. Wholesale G/H/I prices from the Nelson import remain the selling prices. Retail/return prices are retained in master data. Prices, names, item identifiers, pack sizes, tray capacities, production dates and quantities are saved on order lines. A changed price or product configuration during review blocks submission and asks for a fresh review. Cutoffs are checked again at submission. Late orders following APPROVAL policy are submitted with an approval flag; PROHIBIT policy blocks submission. Repeat submission of an existing order creates no duplicate order or submitted audit event.

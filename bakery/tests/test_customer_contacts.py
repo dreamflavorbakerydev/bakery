@@ -19,17 +19,49 @@ class CustomerContactTests(TestCase):
         for name in ('First account', 'Second account'):
             response = self.client.post(reverse('workspace-record-new', args=['customers']), {
                 'customer_name': name, 'customer_code': '', 'address': '1 Main St', 'city': 'Newark',
-                'state': 'NJ', 'zip': '07105', 'phone': '9735550101', 'pricing_zone': 1,
+                'state': 'NJ', 'zip': '07105', 'phone': '9735550101', 'email': 'orders@example.com', 'pricing_zone': 1,
                 'active': 'on', 'default_lead_days': 1, 'default_cutoff_time': '14:00',
                 'timezone': 'America/New_York', 'late_order_policy': 'APPROVAL'})
             customer = m.Customer.objects.get(customer_name=name)
             self.assertRedirects(response, reverse('customer-detail', args=[customer.pk]))
             self.assertIsNone(customer.customer_code)
             self.assertEqual(customer.zip, '07105')
+            self.assertEqual(customer.email, 'orders@example.com')
+            self.assertEqual(customer.locations.get().email, 'orders@example.com')
+            self.assertContains(self.client.get(reverse('customer-detail', args=[customer.pk])), 'mailto:orders@example.com')
             self.assertContains(self.client.get(reverse('customer-detail', args=[customer.pk])), '9735550101')
             self.assertContains(self.client.get(reverse('customer-detail', args=[customer.pk])), '(973) 555-0101')
             self.assertContains(self.client.get(reverse('customers'), {'q': customer.pk}), name)
         self.assertEqual(m.Customer.objects.count(), 2)
+
+    def test_secondary_location_contact_edit_preserves_primary_contact(self):
+        admin = get_user_model().objects.create_superuser('contact-editor')
+        self.client.force_login(admin)
+        customer = m.Customer.objects.create(customer_name='Contact customer', pricing_zone=1,
+            phone='2015550100', email='primary@example.com')
+        primary = m.CustomerLocation.objects.create(customer=customer, location_code='MAIN',
+            location_name='Main', phone=customer.phone, email=customer.email)
+        secondary = m.CustomerLocation.objects.create(customer=customer, location_code='SECOND',
+            location_name='Second', phone='2015550102', email='old-second@example.com')
+        url = reverse('customer-edit', args=[customer.pk]) + f'?location={secondary.pk}'
+        response = self.client.post(url, {'customer_name': customer.customer_name, 'pricing_zone': 1,
+            'phone': '2015550103', 'email': 'second@example.com', 'active': 'on'})
+        self.assertRedirects(response, reverse('customer-detail', args=[customer.pk]))
+        customer.refresh_from_db()
+        primary.refresh_from_db()
+        secondary.refresh_from_db()
+        self.assertEqual((customer.phone, customer.email), ('2015550100', 'primary@example.com'))
+        self.assertEqual((primary.phone, primary.email), ('2015550100', 'primary@example.com'))
+        self.assertEqual((secondary.phone, secondary.email), ('2015550103', 'second@example.com'))
+        self.assertEqual(self.client.get(url).context['form']['email'].value(), 'second@example.com')
+
+    def test_invalid_contact_email_does_not_create_customer(self):
+        admin = get_user_model().objects.create_superuser('invalid-contact-editor')
+        self.client.force_login(admin)
+        response = self.client.post(reverse('customer-new'), {
+            'customer_name': 'Bad email', 'pricing_zone': 1, 'email': 'not-an-email', 'active': 'on'})
+        self.assertContains(response, 'Enter a valid email address.')
+        self.assertFalse(m.Customer.objects.filter(customer_name='Bad email').exists())
 
     def test_code_less_customer_can_be_updated_and_referenced_by_id(self):
         customer = m.Customer.objects.create(customer_name='No code', pricing_zone=1)

@@ -16,10 +16,12 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
 
 from bakery import models as m
-from bakery.forms import ImportForm
-from bakery.services.access import customers_for, is_office, is_production, locations_for, products_for
+from bakery.forms import ImportForm, PersonalEmailForm
+from bakery.services.access import customers_for, is_office, is_production, is_accounting, locations_for, products_for
 from bakery.services.delivery import available_delivery_dates
 from bakery.services.imports import ImportFailure, SCHEMAS, import_master_data
 from bakery.services.pricing import PricingBook, current_period
@@ -47,6 +49,8 @@ class OverviewOrderDateForm(forms.Form):
 
 @login_required
 def dashboard(request):
+    if is_accounting(request.user) and not is_office(request.user) and not is_production(request.user):
+        return redirect('accounting')
     if is_office(request.user):
         counts = {
             'customers': m.Customer.objects.filter(active=True).count(),
@@ -258,6 +262,16 @@ def import_template(request, kind):
 
 
 @login_required
+@require_http_methods(['GET', 'POST'])
+@never_cache
 def account(request):
-    return render(request, 'bakery/account.html', {'assigned_customers': customers_for(request.user) if not is_office(request.user) else [],
+    email_form = PersonalEmailForm(request.POST if request.method == 'POST' else None,
+        initial={'email': request.user.email})
+    if request.method == 'POST' and email_form.is_valid():
+        request.user.email = email_form.cleaned_data['email']
+        request.user.save(update_fields=['email'])
+        messages.success(request, 'Personal email saved.')
+        return redirect('account')
+    return render(request, 'bakery/account.html', {'email_form': email_form,
+        'assigned_customers': customers_for(request.user) if not is_office(request.user) else [],
         'assigned_locations': locations_for(request.user).select_related('customer') if not is_office(request.user) else []})

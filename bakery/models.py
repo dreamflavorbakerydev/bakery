@@ -1,6 +1,7 @@
 from datetime import time
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -45,6 +46,7 @@ class Customer(Timestamped):
     state = models.CharField(max_length=50, blank=True)
     zip = models.CharField('ZIP code', max_length=20, blank=True)
     phone = models.CharField('Phone number', max_length=40, blank=True)
+    email = models.EmailField('Email address', blank=True)
     pricing_zone = models.PositiveSmallIntegerField(choices=[(1, 'Zone 1'), (2, 'Zone 2'), (3, 'Zone 3')])
     catalog_mode = models.CharField(max_length=6, default='AUTO', choices=[
         ('AUTO', 'Automatic'), ('FULL', 'Full catalog'), ('CUSTOM', 'Custom product list')])
@@ -71,11 +73,13 @@ class CustomerLocation(Timestamped):
     location_code = models.CharField(max_length=50)
     location_name = models.CharField(max_length=200)
     store_number = models.CharField(max_length=50, blank=True)
+    netsuite_customer_reference = models.CharField(max_length=255, blank=True)
     address = models.CharField(max_length=255, blank=True)
     city = models.CharField(max_length=100, blank=True)
     state = models.CharField(max_length=50, blank=True)
     zip = models.CharField(max_length=20, blank=True)
     phone = models.CharField(max_length=40, blank=True)
+    email = models.EmailField('Email address', blank=True)
     active = models.BooleanField(default=True)
 
     class Meta:
@@ -112,6 +116,7 @@ class CustomerAccess(Timestamped):
 class Product(Timestamped):
     internal_product_code = models.CharField(max_length=50, unique=True)
     sku = models.CharField('SKU', max_length=64, blank=True, db_index=True)
+    netsuite_item_reference = models.CharField(max_length=255, blank=True)
     product_name = models.CharField(max_length=200)
     description = models.TextField(blank=True)
     upc = models.CharField('UPC', max_length=32, blank=True)
@@ -277,10 +282,12 @@ class Order(Timestamped):
     notes = models.TextField(blank=True)
     subtotal = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    fulfillment_revision = models.PositiveIntegerField(default=0)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
 
     class Meta:
         indexes = [models.Index(fields=['customer', 'customer_location', 'requested_delivery_date', 'status'])]
+        permissions = [('accounting_access', 'Access accounting exports and download history')]
 
     def clean(self):
         if self.customer_location_id and self.customer_location.customer_id != self.customer_id:
@@ -332,6 +339,113 @@ class OrderChangeLog(models.Model):
     new_quantity = models.PositiveIntegerField(null=True, blank=True)
     details = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class CakeRequest(Timestamped):
+    location = models.ForeignKey(CustomerLocation, on_delete=models.PROTECT, related_name='cake_requests')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
+        related_name='cake_requests')
+    submission_key = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    status = models.CharField(max_length=12, default='REQUESTED', choices=[
+        ('REQUESTED', 'Requested'), ('REVIEWING', 'Under bakery review'),
+        ('ORDERED', 'Order created'), ('DECLINED', 'Declined')], db_index=True)
+    date_needed = models.DateField(db_index=True)
+    details = models.JSONField(default=dict)
+    submitted_details = models.JSONField(default=dict, editable=False)
+    order_label = models.CharField(max_length=200, blank=True)
+    production_date = models.DateField(null=True, blank=True)
+    cake_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0'))])
+    decoration_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+        validators=[MinValueValidator(Decimal('0'))])
+    other_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+        validators=[MinValueValidator(Decimal('0'))])
+    delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+        validators=[MinValueValidator(Decimal('0'))])
+    deposit_paid = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+        validators=[MinValueValidator(Decimal('0'))])
+    staff_notes = models.TextField(blank=True)
+    decline_reason = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='reviewed_cake_requests')
+    order = models.OneToOneField(Order, null=True, blank=True, on_delete=models.PROTECT,
+        related_name='cake_request')
+    product = models.OneToOneField(Product, null=True, blank=True, on_delete=models.PROTECT,
+        related_name='cake_request')
+
+    @property
+    def reference(self):
+        return f'CK-{self.pk:06d}'
+
+    @property
+    def quoted_total(self):
+        if self.cake_price is None:
+            return None
+        return self.cake_price + self.decoration_charge + self.other_charge + self.delivery_fee
+
+    @property
+    def balance_due(self):
+        total = self.order.total if self.order_id else self.quoted_total
+        return max(Decimal('0'), total - self.deposit_paid) if total is not None else None
+
+
+class CakeRequestChange(models.Model):
+    request = models.ForeignKey(CakeRequest, on_delete=models.CASCADE, related_name='changes')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    action = models.CharField(max_length=30)
+    before = models.JSONField(default=dict)
+    after = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class CakeInboxState(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    last_seen_at = models.DateTimeField()
+
+
+class AccountingSettings(models.Model):
+    ar_account = models.CharField('NetSuite A/R account', max_length=255, blank=True)
+    posting_period = models.CharField(max_length=100, blank=True)
+    date_format = models.CharField(max_length=10, default='%m/%d/%Y', choices=[
+        ('%m/%d/%Y', 'MM/DD/YYYY'), ('%d/%m/%Y', 'DD/MM/YYYY'), ('%Y-%m-%d', 'YYYY-MM-DD')])
+
+
+class AccountingExport(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    created_by_name = models.CharField(max_length=255)
+    order_count = models.PositiveIntegerField()
+    total = models.DecimalField(max_digits=18, decimal_places=2)
+    settings_snapshot = models.JSONField(default=dict)
+    csv_content = models.TextField(blank=True)
+    detail_csv_content = models.TextField(blank=True)
+    csv_errors = models.JSONField(default=list)
+    excel_content = models.BinaryField(default=bytes, editable=False)
+
+    @property
+    def reference(self):
+        return 'EXP-' + self.id.hex[:12].upper()
+
+
+class AccountingExportOrder(models.Model):
+    batch = models.ForeignKey(AccountingExport, on_delete=models.CASCADE, related_name='entries')
+    order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name='accounting_exports')
+    fulfillment_revision = models.PositiveIntegerField()
+    snapshot = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['batch', 'order'], name='unique_accounting_export_order')]
+
+
+class AccountingDownload(models.Model):
+    batch = models.ForeignKey(AccountingExport, on_delete=models.CASCADE, related_name='downloads')
+    created_at = models.DateTimeField(auto_now_add=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    user_name = models.CharField(max_length=255)
+    file_format = models.CharField(max_length=4, choices=[
+        ('data', 'Accounting CSV'), ('csv', 'NetSuite CSV'), ('xlsx', 'Excel workbook')])
+    is_repeat = models.BooleanField(default=False)
 
 
 class ProductionPlan(Timestamped):

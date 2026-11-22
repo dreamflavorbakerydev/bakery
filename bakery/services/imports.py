@@ -68,9 +68,9 @@ def weekdays(value):
 # Required columns, optional columns. Blank optional cells leave existing values intact.
 SCHEMAS = {
     'customers': (m.Customer, ['customer_name', 'pricing_zone'],
-        ['customer_code', 'customer_id', 'address', 'city', 'state', 'zip', 'phone', 'active', 'timezone', 'payment_terms', 'notes']),
+        ['customer_code', 'customer_id', 'address', 'city', 'state', 'zip', 'phone', 'email', 'active', 'timezone', 'payment_terms', 'notes']),
     'locations': (m.CustomerLocation, ['location_code', 'location_name'],
-        ['customer_code', 'customer_id', 'store_number', 'address', 'city', 'state', 'zip', 'phone', 'active']),
+        ['customer_code', 'customer_id', 'store_number', 'address', 'city', 'state', 'zip', 'phone', 'email', 'active']),
     'products': (m.Product, ['internal_product_code', 'product_name', 'pack_size', 'unit_of_measure'],
         ['description', 'upc', 'sku', 'size', 'units_per_tray', 'category', 'production_lead_days', 'active', 'sort_order']),
     'customer_products': (m.CustomerProduct, ['internal_product_code'],

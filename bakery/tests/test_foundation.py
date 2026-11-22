@@ -481,7 +481,7 @@ class AccessTests(FoundationFixture):
     def test_office_role_and_repeatable_role_setup(self):
         call_command('setup_roles', stdout=StringIO())
         call_command('setup_roles', stdout=StringIO())
-        self.assertEqual(Group.objects.count(), 4)
+        self.assertEqual(Group.objects.count(), 5)
         self.user.groups.add(Group.objects.get(name='BAKERY OFFICE'))
         self.assertContains(self.client.get(reverse('customers')), 'Private account B')
         self.assertContains(self.client.get(reverse('dashboard')), 'setup checklist')

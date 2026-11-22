@@ -12,6 +12,10 @@ def is_production(user):
     return user.is_authenticated and user.is_active and user.has_perm('bakery.production_access')
 
 
+def is_accounting(user):
+    return is_office(user) or (user.is_authenticated and user.is_active and user.has_perm('bakery.accounting_access'))
+
+
 def assignments(user):
     if not user.is_authenticated or not user.is_active:
         return CustomerAccess.objects.none()

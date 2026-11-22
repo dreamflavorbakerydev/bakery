@@ -2,8 +2,22 @@ from django.urls import path
 from bakery import views
 from bakery import workspace
 from bakery import order_views
+from bakery import accounting_views
+from bakery import cake_views
 
 urlpatterns = [
+    path('cakes/', cake_views.cake_list, name='cakes'),
+    path('cakes/new/', cake_views.cake_new, name='cake-new'),
+    path('cakes/notifications/', cake_views.cake_notifications, name='cake-notifications'),
+    path('cakes/<int:pk>/', cake_views.cake_detail, name='cake-detail'),
+    path('cakes/<int:pk>/review/', cake_views.cake_review, name='cake-review'),
+    path('cakes/<int:pk>/decline/', cake_views.cake_decline, name='cake-decline'),
+    path('accounting/', accounting_views.accounting, name='accounting'),
+    path('accounting/export/', accounting_views.accounting_export, name='accounting-export'),
+    path('accounting/history/', accounting_views.accounting_history, name='accounting-history'),
+    path('accounting/settings/', accounting_views.accounting_settings, name='accounting-settings'),
+    path('accounting/exports/<uuid:batch_id>/', accounting_views.accounting_batch, name='accounting-batch'),
+    path('accounting/exports/<uuid:batch_id>/download/', accounting_views.accounting_redownload, name='accounting-redownload'),
     path('orders/', order_views.order_list, name='orders'),
     path('orders/new/', order_views.new_order, name='order-new'),
     path('orders/prices/', order_views.order_prices, name='order-prices'),

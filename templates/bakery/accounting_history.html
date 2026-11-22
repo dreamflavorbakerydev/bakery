@@ -1,0 +1,11 @@
+{% extends 'bakery/base.html' %}{% block title %}Accounting download history{% endblock %}
+{% block content %}
+<div class="page-heading"><div><span class="eyebrow">ACCOUNTING / BILLING</span><h1>Every download, recorded.</h1><p>{% if history_order %}Export history for {{ history_order.order_number }}.{% else %}Original exports and repeat downloads, with the amounts saved at that time.{% endif %}</p></div></div>
+{% include 'bakery/accounting_navigation.html' %}
+<section class="card"><p class="small muted">History records that a file was generated and served. It does not confirm that the file was saved or imported into NetSuite.</p>
+{% if history_order %}<p><a href="{% url 'accounting-history' %}">Show all downloads</a></p>{% endif %}
+<div class="table-wrap"><table><thead><tr><th>Downloaded</th><th>By</th><th>Export</th><th>Format</th><th>Orders</th><th>Fulfilled amount</th><th>Request</th></tr></thead><tbody>
+{% for download in page %}<tr><td>{{ download.created_at|date:'M j, Y, g:i:s A T' }}</td><td>{{ download.user_name }}</td><td><a href="{% url 'accounting-batch' download.batch_id %}">{{ download.batch.reference }}</a></td><td>{{ download.get_file_format_display }}</td><td>{{ download.batch.order_count }}</td><td>${{ download.batch.total|floatformat:2 }}</td><td>{% if download.is_repeat %}Repeat download{% else %}New export{% endif %}</td></tr>
+{% empty %}<tr><td colspan="7">No accounting downloads have been recorded.</td></tr>{% endfor %}
+</tbody></table></div>{% include 'bakery/pagination.html' %}</section>
+{% endblock %}

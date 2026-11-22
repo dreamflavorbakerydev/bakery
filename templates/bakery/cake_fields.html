@@ -1,0 +1,2 @@
+{% for field in form.hidden_fields %}{{ field }}{% endfor %}
+{% for title, fields in field_groups %}<h3 class="cake-fields-section">{{ title }}</h3>{% for field in fields %}<div class="form-field {% if field.field.widget.input_type == 'checkbox' %}cake-checkbox{% endif %}">{{ field.label_tag }}{{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}</div>{% endfor %}{% endfor %}

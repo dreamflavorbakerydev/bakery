@@ -8,6 +8,8 @@ Customers can browse the full active catalog by default, or their configured cus
 
 Read [the inspection and architecture](docs/architecture.md) for all twelve analysis points, relationships, business rules, ambiguities, and the implementation sequence. Read [the import guide](docs/imports.md) before importing real data.
 
+The **Accounting / Billing** tab exports complete delivered orders, individually or in full filtered batches across all pages. Accounting CSV and Excel retain every line's ordered and fulfilled quantities, while billable amounts use fulfillment only. The files include the selected delivery address and separate address fields. Accounting handles its own import mapping; no NetSuite-specific fields or setup are required. Every download is recorded with an immutable export snapshot, and later fulfillment changes are flagged without freezing the current order/invoice. See [accounting exports](docs/accounting.md) for configuration, permissions, and download history.
+
 The GitHub repository contains the application, migrations, tests, and documentation. Local databases (including users and orders), credentials, customer contact transcriptions, WhatsApp source images, workbook imports, and generated artifacts are excluded. A fresh clone starts with an empty database after running migrations; keep private data backups separately. Supply your local workbook when importing products, and pass `--source` to `backfill_whatsapp_customers` when using a private contact transcription. Tests generate fictional customer data and require no private files.
 
 ## Run locally on Windows
@@ -84,3 +86,7 @@ Set `DJANGO_DEBUG=0`, a private `DJANGO_SECRET_KEY`, and comma-separated `DJANGO
 The application always allows `dreamflavorbakery.com`, `www.dreamflavorbakery.com`, and its known Vercel hosts, including when `DJANGO_ALLOWED_HOSTS` is configured. Both `https://dreamflavorbakery.com` and `https://www.dreamflavorbakery.com` are always trusted for CSRF origin checks. The default also trusts `https://bakery.elaineanderic.com`; configure additional origins with comma-separated `DJANGO_CSRF_TRUSTED_ORIGINS`, including the scheme for each entry. CSRF cookies and form tokens remain required.
 
 Framework references: [Django 5.2 support](https://docs.djangoproject.com/en/6.0/releases/5.2/) and [Django permissions](https://docs.djangoproject.com/en/5.2/topics/auth/default/).
+
+## Custom cakes
+
+Customer cake requests, bakery pricing and conversion into normal orders are described in [docs/custom-cakes.md](docs/custom-cakes.md).

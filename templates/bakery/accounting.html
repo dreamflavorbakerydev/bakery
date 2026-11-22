@@ -1,0 +1,37 @@
+{% extends 'bakery/base.html' %}{% load static %}
+{% block title %}Accounting / Billing{% endblock %}
+{% block content %}
+<div class="page-heading"><div><span class="eyebrow">ACCOUNTING / BILLING</span><h1>Delivered orders, ready for accounting.</h1><p>Export complete orders with every line item. Billable quantities and amounts use the saved fulfillment values.</p></div></div>
+{% include 'bakery/accounting_navigation.html' %}
+<section class="card">
+  <form method="get" class="order-filters accounting-filters">
+    {{ filter_form.non_field_errors }}
+    {% for field in filter_form %}<div class="form-field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+    <button class="button primary" type="submit">Filter orders</button><a href="{% url 'accounting' %}">Reset</a>
+  </form>
+  <div class="accounting-summary"><div><strong>{{ order_count }}</strong><span>matching delivered orders</span></div><div><strong>${{ fulfilled_total|floatformat:2 }}</strong><span>fulfilled amount</span></div></div>
+  <p class="small muted">Only delivered orders are eligible. No export changes the current order or invoice. Accounting CSV and Excel include all line items, including shortages, and the selected delivery address.</p>
+  <form method="post" action="{% url 'accounting-export' %}" id="accounting-export-form">
+    {% csrf_token %}<input type="hidden" name="batch_token" value="{{ batch_token }}">
+    <div class="accounting-export-actions">
+      <fieldset><legend>Orders to export</legend><label><input type="radio" name="selection_scope" value="selected" checked> Selected orders <span id="accounting-selection-count">(0)</span> · <span id="accounting-selection-total">$0.00</span></label><label><input type="radio" name="selection_scope" value="all"> All {{ order_count }} matching orders, across every page</label></fieldset>
+      <div class="form-field"><label for="accounting-file-format">Download format</label><select name="file_format" id="accounting-file-format"><option value="xlsx">Excel workbook · orders + all line items</option><option value="data">Accounting CSV · all line items</option></select></div>
+      <button class="button primary" type="submit"{% if not order_count or filter_form.errors %} disabled{% endif %}>Export &amp; download</button>
+    </div>
+    <p class="small muted">Every file request is recorded automatically in Download history. Use history to download an identical saved export again. These are bakery data exports for accounting to review and import into its accounting system.</p>
+    <div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="accounting-select-all" aria-label="Select all orders on this page"></th><th>Order</th><th>Customer / location</th><th>Delivery date</th><th>Fulfilled amount</th><th>Export status</th><th>Last export</th></tr></thead><tbody>
+    {% for order in page %}<tr>
+      <td><input type="checkbox" name="order" value="{{ order.selection_token }}" aria-label="Select {{ order.order_number }}" data-order-selection data-total-cents="{{ order.total_cents }}"></td>
+      <td>{% if office_user %}<a href="{% url 'order-detail' order.pk %}">{{ order.order_number }}</a>{% else %}<strong>{{ order.order_number }}</strong>{% endif %}<small><a href="{% url 'accounting-history' %}?order={{ order.pk }}">Download history</a></small></td>
+      <td>{{ order.customer.customer_name }}<small>{{ order.delivery_location }}</small></td>
+      <td>{{ order.requested_delivery_date|date:'M j, Y' }}</td>
+      <td>${{ order.total|floatformat:2 }}</td>
+      <td>{% if order.export_changed %}<span class="pill amber">Changed since export</span>{% elif order.last_export_id %}<span class="pill green">Exported</span>{% else %}<span class="pill neutral">Not exported</span>{% endif %}</td>
+      <td>{% if order.last_export_id %}<a href="{% url 'accounting-batch' order.last_export_id %}">{{ order.last_export_at|date:'M j, Y, g:i A T' }}</a>{% else %}—{% endif %}</td>
+    </tr>{% empty %}<tr><td colspan="7">No delivered orders match these filters.</td></tr>{% endfor %}
+    </tbody></table></div>
+  </form>
+  {% include 'bakery/pagination.html' %}
+</section>
+<script src="{% static 'bakery/accounting.js' %}" defer></script>
+{% endblock %}

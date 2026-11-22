@@ -1,0 +1,4 @@
+<nav class="accounting-navigation" aria-label="Accounting navigation">
+  <a href="{% url 'accounting' %}"{% if request.resolver_match.url_name == 'accounting' %} aria-current="page"{% endif %}>Delivered orders</a>
+  <a href="{% url 'accounting-history' %}"{% if request.resolver_match.url_name == 'accounting-history' or request.resolver_match.url_name == 'accounting-batch' %} aria-current="page"{% endif %}>Download history</a>
+</nav>

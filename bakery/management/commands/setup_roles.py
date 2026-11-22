@@ -14,6 +14,7 @@ class Command(BaseCommand):
             'ADMINISTRATOR': Permission.objects.all(),
             'BAKERY OFFICE': Permission.objects.filter(content_type__app_label='bakery', codename__in=office_codes),
             'PRODUCTION': Permission.objects.filter(content_type__app_label='bakery', codename='production_access'),
+            'ACCOUNTING': Permission.objects.filter(content_type__app_label='bakery', codename='accounting_access'),
             'CUSTOMER': Permission.objects.none(),
         }
         for name, permissions in mappings.items():

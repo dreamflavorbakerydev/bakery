@@ -11,6 +11,11 @@ from bakery.services.audit import record_change, snapshot
 from bakery.services.catalog import product_is_available
 
 
+class PersonalEmailForm(forms.Form):
+    email = forms.EmailField(label='Personal email', max_length=254, required=False,
+        help_text='This email belongs to your login. Cake requests use the business contact email.')
+
+
 class ImportForm(forms.Form):
     kind = forms.ChoiceField(label='Data type', choices=[('product_id_mappings', 'Product ID / SKU mapping workbook'), ('nelson', 'Nelson workbook · products + all zone prices')] + [(key, key.replace('_', ' ').title()) for key in SCHEMAS])
     effective_date = forms.DateField(label='Nelson price effective date', required=False, initial=timezone.localdate,
@@ -46,7 +51,7 @@ class ProductForm(forms.ModelForm):
 class CustomerForm(forms.ModelForm):
     class Meta:
         model = m.Customer
-        fields = ['customer_name', 'customer_code', 'address', 'city', 'state', 'zip', 'phone', 'pricing_zone', 'active', 'payment_terms', 'notes']
+        fields = ['customer_name', 'customer_code', 'address', 'city', 'state', 'zip', 'phone', 'email', 'pricing_zone', 'active', 'payment_terms', 'notes']
         widgets = {'notes': forms.Textarea(attrs={'rows': 3}), 'phone': forms.TextInput(attrs={'type': 'tel'})}
         labels = {'customer_code': 'Customer code (optional)', 'pricing_zone': 'Required pricing zone'}
         help_texts = {'customer_code': 'Leave blank if you do not use a customer code. A customer ID is assigned automatically.'}
@@ -63,7 +68,7 @@ class LocationForm(forms.ModelForm):
 
     class Meta:
         model = m.CustomerLocation
-        fields = ['customer', 'location_name', 'location_code', 'store_number', 'address', 'city', 'state', 'zip', 'phone', 'active',
+        fields = ['customer', 'location_name', 'location_code', 'store_number', 'address', 'city', 'state', 'zip', 'phone', 'email', 'active',
                   'delivery_days', 'production_lead_days', 'order_cutoff_time', 'timezone', 'late_order_policy']
         labels = {'location_name': 'Store name', 'location_code': 'Store code', 'phone': 'Phone number'}
 
@@ -269,7 +274,7 @@ class ZoneGridForm(forms.Form):
 
 
 class WorkspaceUserForm(UserCreationForm):
-    role = forms.ModelChoiceField(queryset=Group.objects.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'CUSTOMER']), empty_label='Choose a role')
+    role = forms.ModelChoiceField(queryset=Group.objects.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'ACCOUNTING', 'CUSTOMER']), empty_label='Choose a role')
 
     class Meta(UserCreationForm.Meta):
         model = get_user_model()
@@ -277,7 +282,7 @@ class WorkspaceUserForm(UserCreationForm):
 
 
 class WorkspaceUserEditForm(forms.ModelForm):
-    role = forms.ModelChoiceField(queryset=Group.objects.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'CUSTOMER']), empty_label='Choose a role')
+    role = forms.ModelChoiceField(queryset=Group.objects.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'ACCOUNTING', 'CUSTOMER']), empty_label='Choose a role')
 
     class Meta:
         model = get_user_model()
@@ -289,4 +294,4 @@ class WorkspaceUserEditForm(forms.ModelForm):
             self.fields['role'].initial = Group.objects.filter(name='ADMINISTRATOR').first()
             self.fields['role'].disabled = True
         else:
-            self.fields['role'].initial = self.instance.groups.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'CUSTOMER']).first()
+            self.fields['role'].initial = self.instance.groups.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'ACCOUNTING', 'CUSTOMER']).first()
