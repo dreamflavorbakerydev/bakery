@@ -168,7 +168,7 @@ class WorkspaceTests(FoundationFixture):
 
     def test_custom_product_create_and_audit(self):
         response = self.client.post(reverse('workspace-record-new', args=['products']), {
-            'internal_product_code': 'CUSTOM-001', 'sku': '000001', 'product_name': 'Custom product',
+            'internal_product_code': 'CUSTOM-001', 'sku': '000001', 'product_ids': '000201', 'product_name': 'Custom product',
             'category': 'Bread', 'pack_size': 1, 'unit_of_measure': 'item', 'production_lead_days': 1,
             'sort_order': 0, 'units_per_tray': 12, 'active': 'on'})
         product = m.Product.objects.get(internal_product_code='CUSTOM-001')
@@ -176,6 +176,65 @@ class WorkspaceTests(FoundationFixture):
         change = m.MasterDataChange.objects.get(source='workspace')
         self.assertEqual(change.actor, self.admin_user)
         self.assertEqual(change.after['sku'], '000001')
+        self.assertEqual(product.id_mappings.get().external_product_id, '000201')
+
+    def product_post(self, **changes):
+        data = {'internal_product_code': self.product.internal_product_code,
+                'sku': '000001', 'product_name': self.product.product_name,
+                'pack_size': 1, 'unit_of_measure': 'item', 'production_lead_days': 1,
+                'sort_order': 0, 'active': 'on', 'product_ids': ''}
+        return {**data, **changes}
+
+    def test_product_ids_can_be_backfilled_changed_and_cleared_with_audit(self):
+        url = reverse('workspace-record-edit', args=['products', self.product.pk])
+        self.assertContains(self.client.get(url), 'name="product_ids"')
+        self.assertRedirects(self.client.post(url, self.product_post(product_ids='000101')),
+                             reverse('product-detail', args=[self.product.pk]))
+        mapping = self.product.id_mappings.get()
+        self.assertEqual((mapping.external_product_id, mapping.sku), ('000101', '000001'))
+        self.assertContains(self.client.get(url), 'value="000101"')
+        self.assertContains(self.client.get(reverse('products'), {'q': '000101'}), self.product.product_name)
+        self.assertRedirects(self.client.post(url, self.product_post(product_ids='000102, 000103, 000102')),
+                             reverse('product-detail', args=[self.product.pk]))
+        self.assertEqual(list(self.product.id_mappings.values_list('external_product_id', flat=True)),
+                         ['000102', '000103'])
+        self.client.post(url, self.product_post(product_ids=''))
+        self.assertFalse(self.product.id_mappings.exists())
+        changes = m.MasterDataChange.objects.filter(source='workspace:product-ids')
+        self.assertEqual(changes.count(), 6)
+        self.assertFalse(changes.exclude(actor=self.admin_user).exists())
+        self.assertTrue(changes.filter(record_key=str(mapping.pk), after={}).exists())
+
+    def test_product_id_conflict_does_not_change_product_or_existing_mapping(self):
+        other = m.Product.objects.create(internal_product_code='OTHER-ID', product_name='Other product', sku='000001')
+        existing = m.ProductIdMapping.objects.create(product=other, external_product_id='000101', sku=other.sku)
+        url = reverse('workspace-record-edit', args=['products', self.product.pk])
+        response = self.client.post(url, self.product_post(product_ids='000101', product_name='Must not save'))
+        self.assertContains(response, 'already assigned to another product')
+        self.product.refresh_from_db()
+        self.assertNotEqual(self.product.product_name, 'Must not save')
+        self.assertFalse(self.product.id_mappings.exists())
+        existing.refresh_from_db()
+        self.assertEqual(existing.product, other)
+
+    def test_product_id_validation_and_sku_changes(self):
+        url = reverse('workspace-record-edit', args=['products', self.product.pk])
+        response = self.client.post(url, self.product_post(product_ids='000101', sku=''))
+        self.assertContains(response, 'Enter a SKU to map the Product ID')
+        response = self.client.post(url, self.product_post(product_ids='1' * 65))
+        self.assertContains(response, '64 characters or fewer')
+        self.assertFalse(self.product.id_mappings.exists())
+        self.client.post(url, self.product_post(product_ids='000101, 000102'))
+        before = m.MasterDataChange.objects.filter(source='workspace:product-ids').count()
+        self.client.post(url, self.product_post(product_ids='000101, 000102'))
+        self.assertEqual(m.MasterDataChange.objects.filter(source='workspace:product-ids').count(), before)
+        m.ProductIdMapping.objects.create(product=self.product, external_product_id='000101', sku='000002')
+        self.client.post(url, self.product_post(product_ids='000101, 000102', sku='000002'))
+        self.assertEqual(set(self.product.id_mappings.values_list('sku', flat=True)), {'000002'})
+        self.assertEqual(self.product.id_mappings.count(), 2)
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.post(url, self.product_post(product_ids='999')).status_code, 403)
+        self.assertEqual(set(self.product.id_mappings.values_list('external_product_id', flat=True)), {'000101', '000102'})
 
     def test_zone_grid_saves_all_values_and_closes_prior_period(self):
         day = date(2026, 10, 3)

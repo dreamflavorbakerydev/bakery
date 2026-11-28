@@ -4,7 +4,7 @@ from datetime import timedelta
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Prefetch, Q
 from django.db.models.functions import Lower
 from django.http import Http404
@@ -174,6 +174,8 @@ def record_editor(request, kind, pk=None):
                 saved.full_clean()
                 saved.save()
                 record_change(saved, before, 'workspace', request.user)
+                if kind == 'products':
+                    form.save_product_ids(request.user)
                 if kind == 'locations':
                     form.save_delivery_rule(request.user)
             messages.success(request, f'{title.rstrip("s")} saved.')
@@ -190,6 +192,10 @@ def record_editor(request, kind, pk=None):
             return redirect('workspace-records', kind=kind)
         except ValidationError as exc:
             form.add_error(None, '; '.join(exc.messages))
+        except IntegrityError:
+            if kind != 'products':
+                raise
+            form.add_error(None, 'This product conflicts with another saved record. Review the identifiers and try again.')
     return render(request, 'bakery/record_editor.html', {'form': form, 'kind': kind, 'title': 'Customer' if kind == 'locations' else title,
         'editing': obj is not None, 'obj': obj})
 

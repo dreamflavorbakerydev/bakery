@@ -39,13 +39,71 @@ class ImportForm(forms.Form):
 
 
 class ProductForm(forms.ModelForm):
+    product_ids = forms.CharField(label='Product ID', required=False, max_length=1000,
+        help_text='Enter the product ID, keeping any leading zeros. Separate multiple IDs with commas. Leave blank if unknown; clear it to remove an existing mapping.')
+
     class Meta:
         model = m.Product
-        fields = ['product_name', 'sku', 'internal_product_code', 'upc', 'category', 'size',
+        fields = ['product_name', 'product_ids', 'sku', 'internal_product_code', 'upc', 'category', 'size',
                   'pack_size', 'unit_of_measure', 'units_per_tray', 'production_lead_days', 'sort_order', 'description', 'active']
         labels = {'internal_product_code': 'Master product code', 'pack_size': 'Units per ordering pack',
                   'unit_of_measure': 'Ordering unit', 'size': 'Size as supplied'}
         widgets = {'description': forms.Textarea(attrs={'rows': 3})}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.initial['product_ids'] = ', '.join(self.instance.id_mappings.values_list('external_product_id', flat=True))
+
+    def clean_product_ids(self):
+        identifiers = list(dict.fromkeys(value.strip() for value in
+            self.cleaned_data['product_ids'].replace('\n', ',').split(',') if value.strip()))
+        if any(len(value) > 64 for value in identifiers):
+            raise forms.ValidationError('Each Product ID must be 64 characters or fewer.')
+        return identifiers
+
+    def clean(self):
+        cleaned = super().clean()
+        identifiers = cleaned.get('product_ids', [])
+        sku = cleaned.get('sku', '')
+        if identifiers and not sku:
+            self.add_error('sku', 'Enter a SKU to map the Product ID to this product.')
+        if identifiers and sku and m.ProductIdMapping.objects.filter(
+                external_product_id__in=identifiers, sku=sku).exclude(product=self.instance.pk).exists():
+            self.add_error('product_ids', 'A Product ID / SKU pair is already assigned to another product.')
+        return cleaned
+
+    def save_product_ids(self, actor):
+        """Save with the product inside the editor's transaction, including its audit trail."""
+        identifiers = self.cleaned_data['product_ids']
+        sku = self.instance.sku
+        if m.ProductIdMapping.objects.select_for_update().filter(
+                external_product_id__in=identifiers, sku=sku).exclude(product=self.instance).exists():
+            raise forms.ValidationError('A Product ID / SKU pair is already assigned to another product.')
+        mappings = sorted(self.instance.id_mappings.select_for_update(), key=lambda mapping: mapping.sku != sku)
+        retained = set()
+        to_update = []
+        for mapping in mappings:
+            before = snapshot(mapping)
+            if mapping.external_product_id not in identifiers or mapping.external_product_id in retained:
+                m.MasterDataChange.objects.create(model_name=mapping._meta.label, record_key=str(mapping.pk),
+                    before=before, after={}, source='workspace:product-ids', actor=actor)
+                mapping.delete()
+            else:
+                retained.add(mapping.external_product_id)
+                to_update.append((mapping, before))
+        for mapping, before in to_update:
+            if mapping.sku != sku:
+                mapping.sku = sku
+                mapping.full_clean()
+                mapping.save()
+                record_change(mapping, before, 'workspace:product-ids', actor)
+        for identifier in identifiers:
+            if identifier not in retained:
+                mapping = m.ProductIdMapping(product=self.instance, external_product_id=identifier, sku=sku)
+                mapping.full_clean()
+                mapping.save()
+                record_change(mapping, {}, 'workspace:product-ids', actor)
 
 
 class CustomerForm(forms.ModelForm):
