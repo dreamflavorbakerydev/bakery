@@ -69,6 +69,8 @@ def order_notes(cake):
     parts = [f'Custom cake request {cake.reference}', f'Needed: {cake.date_needed}']
     for key, value in cake.details.items():
         if value not in ('', None, False):
+            if key == 'pickup_time':
+                value = cake.pickup_time_display
             parts.append(f'{labels.get(key, key.replace("_", " ").capitalize())}: {value}')
     parts.append(f'Price includes cake ${cake.cake_price:.2f}, decorations ${cake.decoration_charge:.2f}, '
         f'other charges ${cake.other_charge:.2f}, delivery ${cake.delivery_fee:.2f}.')

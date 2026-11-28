@@ -71,7 +71,7 @@ Foreign keys to financially relevant master data use PROTECT. Forms and imports 
 
 `resolve_price(customer, product, pricing_date)` checks active customer and active CustomerProduct/Product first. It resolves an active override covering the date (inclusive endpoints), then the assigned zone's active dated price, then returns `MISSING` with no price. Zero is a valid override. Expired/future/inactive prices do not apply. It never falls back to another zone.
 
-The result contains price, source (`CUSTOMER_OVERRIDE`, `ZONE_1`, `ZONE_2`, `ZONE_3`, `MISSING`), standard price, override, and customer-facing description. `PricingBook` calculates an entire catalog with three database queries. Overlapping active periods are rejected by validated administration/imports; conflicting rows inserted outside those paths fail closed at resolution.
+The result contains price, source (`CUSTOMER_OVERRIDE`, `ZONE_1`, `ZONE_2`, `ZONE_3`, `MISSING`), standard price, override, and customer-facing description. `PricingBook` calculates an entire full catalog with four database queries, independent of catalog size. Overlapping active periods are rejected by validated administration/imports; conflicting rows inserted outside those paths fail closed at resolution.
 
 Phase 3 submission will calculate prices exclusively on the server and snapshot them into OrderItem in a transaction. Reorder copies product IDs and quantities into a draft, then resolves current prices. No submitted order is repriced from the product master.
 

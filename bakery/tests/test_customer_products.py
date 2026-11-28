@@ -6,7 +6,7 @@ from django.test import TransactionTestCase
 from django.urls import reverse
 
 from bakery import models as m
-from bakery.services.catalog import catalog_links, product_is_available
+from bakery.services.catalog import catalog_links, product_is_available, default_product_ids
 from bakery.tests.test_foundation import FoundationFixture
 
 
@@ -53,22 +53,26 @@ class CustomerProductSettingsTests(FoundationFixture):
         self.assertTrue(product_is_available(self.customer, self.restricted))
         self.assertTrue(m.MasterDataChange.objects.filter(source='workspace:customer-products').exists())
 
-    def test_custom_catalog_only_includes_available_rows(self):
+    def test_suggested_default_does_not_restrict_full_catalog(self):
         rows = [self.row(self.link, active=''), self.row(product=self.restricted)]
         response = self.client.post(self.url, self.payload('CUSTOM', rows))
         self.assertRedirects(response, reverse('customer-detail', args=[self.customer.pk]))
         self.customer.refresh_from_db()
-        self.assertEqual({link.product_id for link in catalog_links(self.customer)}, {self.restricted.pk})
-        self.assertFalse(product_is_available(self.customer, self.product))
+        self.assertEqual({link.product_id for link in catalog_links(self.customer)}, {self.product.pk, self.restricted.pk})
+        self.location.customer = self.customer
+        self.assertEqual(default_product_ids(self.location), {self.restricted.pk})
+        self.assertTrue(product_is_available(self.customer, self.product))
         self.assertTrue(product_is_available(self.customer, self.restricted))
 
-    def test_explicit_empty_custom_catalog_stays_empty(self):
+    def test_empty_suggested_list_still_allows_full_catalog(self):
         self.link.delete()
         response = self.client.post(self.url, self.payload('CUSTOM', []))
         self.assertRedirects(response, reverse('customer-detail', args=[self.customer.pk]))
         self.customer.refresh_from_db()
-        self.assertEqual(catalog_links(self.customer), [])
-        self.assertFalse(product_is_available(self.customer, self.product))
+        self.assertEqual(len(catalog_links(self.customer)), 2)
+        self.location.customer = self.customer
+        self.assertEqual(default_product_ids(self.location), set())
+        self.assertTrue(product_is_available(self.customer, self.product))
         response = self.client.post(self.url, self.payload('FULL', []))
         self.assertEqual(response.status_code, 302)
         self.customer.refresh_from_db()
@@ -123,7 +127,8 @@ class CustomerProductSettingsTests(FoundationFixture):
         self.assertRedirects(response, reverse('customer-detail', args=[created.pk]))
         self.assertEqual(created.catalog_mode, 'CUSTOM')
         self.assertEqual(created.product_links.get().customer_sku, 'NEW-SKU')
-        self.assertEqual({link.product_id for link in catalog_links(created)}, {self.restricted.pk})
+        self.assertEqual({link.product_id for link in catalog_links(created)}, {self.product.pk, self.restricted.pk})
+        self.assertEqual(default_product_ids(created.locations.get()), {self.restricted.pk})
 
 
 class CatalogModeMigrationTests(TransactionTestCase):

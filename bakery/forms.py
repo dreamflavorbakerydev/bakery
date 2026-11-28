@@ -139,8 +139,8 @@ class CustomerProductForm(forms.ModelForm):
 
 
 class CustomerCatalogForm(forms.Form):
-    mode = forms.ChoiceField(label='Products this customer can order', required=False,
-        choices=[('FULL', 'Full catalog — all active products'), ('CUSTOM', 'Custom product list — only available products below')],
+    mode = forms.ChoiceField(label='Starting product list for locations without a saved default', required=False,
+        choices=[('FULL', 'Start with the full catalog'), ('CUSTOM', 'Start with the suggested default list below')],
         widget=forms.RadioSelect)
 
 
@@ -148,7 +148,7 @@ class CustomerCatalogProductForm(forms.ModelForm):
     class Meta:
         model = m.CustomerProduct
         fields = ['product', 'customer_sku', 'vendor_id', 'customer_product_name', 'sort_order', 'active']
-        labels = {'active': 'Available in custom list', 'customer_product_name': 'Customer product name (optional)'}
+        labels = {'active': 'Include in suggested default list', 'customer_product_name': 'Customer product name (optional)'}
 
 
 class CustomerCatalogFormSet(forms.BaseInlineFormSet):
@@ -184,7 +184,7 @@ class OverrideForm(forms.ModelForm):
         cleaned = super().clean()
         customer, product = cleaned.get('customer'), cleaned.get('product')
         if customer and product and not product_is_available(customer, product):
-            self.add_error('product', 'Choose an active product available in this customer\'s catalog. If the customer has a custom product list, enable the product there first.')
+            self.add_error('product', 'Choose an active product from the standard product catalog.')
         return cleaned
 
 

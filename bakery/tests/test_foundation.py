@@ -117,11 +117,13 @@ class PricingTests(FoundationFixture):
         self.assertIsNone(result.price)
         self.assertEqual(result.price_source, 'MISSING')
 
-    def test_product_availability_enforced(self):
-        with self.assertRaises(PermissionDenied):
-            resolve_price(self.customer, self.restricted, date(2026, 10, 3))
+    def test_default_list_does_not_limit_catalog_pricing(self):
+        self.assertIsNone(resolve_price(self.customer, self.restricted, date(2026, 10, 3)).price)
         self.link.active = False
         self.link.save()
+        self.assertEqual(resolve_price(self.customer, self.product, date(2026, 10, 3)).price, Decimal('21'))
+        self.product.active = False
+        self.product.save()
         with self.assertRaises(PermissionDenied):
             resolve_price(self.customer, self.product, date(2026, 10, 3))
 
@@ -141,7 +143,7 @@ class PricingTests(FoundationFixture):
             resolve_price(self.customer, self.product, date(2026, 10, 3))
 
     def test_catalog_pricing_has_constant_query_count(self):
-        with self.assertNumQueries(3):
+        with self.assertNumQueries(4):
             book = PricingBook(self.customer, date(2026, 10, 3))
             for _ in range(20):
                 book.resolve(self.product)
@@ -361,16 +363,17 @@ class ImportTests(FoundationFixture):
         self.assertFalse(m.CustomerProduct.objects.filter(customer=self.customer).exists())
         self.assertEqual(import_master_data('price_overrides', path).skipped, 1)
 
-    def test_override_import_preserves_custom_catalog_exclusions(self):
+    def test_override_import_does_not_change_suggested_default_membership(self):
         path = self.file('customer_code,internal_product_code,override_price,effective_date\nA001,00018,12.00,2026-01-01\n')
-        with self.assertRaisesRegex(ImportFailure, 'enable the product there first'):
-            import_master_data('price_overrides', path)
+        import_master_data('price_overrides', path)
+        self.assertFalse(m.CustomerProduct.objects.filter(customer=self.customer, product=self.restricted).exists())
         self.link.active = False
         self.link.save()
         path = self.file('customer_code,internal_product_code,override_price,effective_date\nA001,00017,12.00,2026-01-01\n')
-        with self.assertRaisesRegex(ImportFailure, 'enable the product there first'):
-            import_master_data('price_overrides', path)
-        self.assertFalse(m.CustomerPriceOverride.objects.exists())
+        import_master_data('price_overrides', path)
+        self.link.refresh_from_db()
+        self.assertFalse(self.link.active)
+        self.assertEqual(m.CustomerPriceOverride.objects.count(), 2)
 
     def test_blank_optional_values_leave_existing_values(self):
         import_master_data('customer_products', self.file('customer_code,internal_product_code,vendor_id\nA001,00017,\n'))
@@ -407,11 +410,12 @@ class AccessTests(FoundationFixture):
         with self.assertRaises(PermissionDenied):
             products_for(self.user, self.other)
 
-    def test_customer_catalog_hides_restricted_products_and_prices(self):
+    def test_customer_sees_full_catalog_with_only_own_account_prices(self):
         response = self.client.get(reverse('catalog', args=[self.customer.pk]))
         self.assertContains(response, 'Test bread')
         self.assertContains(response, '$21.00')
-        self.assertNotContains(response, 'Private pastry')
+        self.assertContains(response, 'Private pastry')
+        self.assertContains(response, 'Price needs office review')
 
     def test_search_by_customer_sku_and_vendor_id(self):
         for query in ('0009', '0081', '000123456789', '00017'):

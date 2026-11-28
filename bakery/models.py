@@ -176,6 +176,12 @@ class CustomerProduct(Timestamped):
         return f'{self.customer} / {self.product.product_name}'
 
 
+class LocationProductList(Timestamped):
+    location = models.OneToOneField(CustomerLocation, on_delete=models.CASCADE, related_name='default_product_list')
+    products = models.ManyToManyField(Product, blank=True, related_name='default_location_lists')
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+
+
 class DatedPrice(Timestamped):
     effective_date = models.DateField()
     expiration_date = models.DateField(null=True, blank=True)
@@ -376,6 +382,17 @@ class CakeRequest(Timestamped):
     @property
     def reference(self):
         return f'CK-{self.pk:06d}'
+
+    @property
+    def pickup_time_display(self):
+        value = self.details.get('pickup_time', '')
+        if not value:
+            return ''
+        try:
+            parsed = time.fromisoformat(value) if isinstance(value, str) else value
+            return f'{parsed.hour % 12 or 12}:{parsed.minute:02d} {"AM" if parsed.hour < 12 else "PM"}'
+        except (ValueError, TypeError, AttributeError):
+            return str(value)
 
     @property
     def quoted_total(self):

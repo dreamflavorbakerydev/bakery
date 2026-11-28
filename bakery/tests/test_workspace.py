@@ -210,12 +210,13 @@ class WorkspaceTests(FoundationFixture):
         self.assertRedirects(response, reverse('special-prices'))
         self.assertEqual(resolve_price(self.customer, self.product, date(2026, 10, 3)).price, Decimal('9.75'))
 
-    def test_override_requires_available_customer_product(self):
+    def test_override_can_price_a_product_outside_suggested_default(self):
         response = self.client.post(reverse('workspace-record-new', args=['overrides']), {
             'customer': self.customer.pk, 'product': self.restricted.pk, 'override_price': 5,
             'effective_date': '2026-10-03', 'active': 'on'})
-        self.assertContains(response, 'enable the product there first')
-        self.assertFalse(m.CustomerPriceOverride.objects.exists())
+        self.assertRedirects(response, reverse('special-prices'))
+        self.assertEqual(m.CustomerPriceOverride.objects.get().override_price, Decimal('5'))
+        self.assertFalse(m.CustomerProduct.objects.filter(customer=self.customer, product=self.restricted).exists())
 
     def test_delete_special_price_requires_confirmation_and_preserves_order_prices(self):
         from bakery.services.orders import create_draft, submit_order
@@ -297,14 +298,15 @@ class WorkspaceTests(FoundationFixture):
         self.link.save()
         data = {'customer': self.customer.pk, 'product': self.product.pk,
             'override_price': '9.75', 'effective_date': '2026-10-03', 'active': 'on'}
-        self.assertContains(self.client.post(reverse('workspace-record-new', args=['overrides']), data),
-            'enable the product there first')
+        self.assertRedirects(self.client.post(reverse('workspace-record-new', args=['overrides']), data), reverse('special-prices'))
+        self.link.refresh_from_db()
+        self.assertFalse(self.link.active)
         self.link.delete()
         self.product.active = False
         self.product.save()
         self.assertContains(self.client.post(reverse('workspace-record-new', args=['overrides']), data),
             'Choose an active product')
-        self.assertFalse(m.CustomerPriceOverride.objects.exists())
+        self.assertEqual(m.CustomerPriceOverride.objects.count(), 1)
 
     def test_user_creation_hashes_password_and_does_not_audit_it(self):
         role = Group.objects.get(name='CUSTOMER')

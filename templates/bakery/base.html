@@ -1,6 +1,6 @@
 {% load static %}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}Bakery{% endblock %} · Bakery</title><link rel="icon" type="image/png" href="{% static 'bakery/favicon.png' %}?v=2"><link rel="stylesheet" href="{% static 'bakery/app.css' %}?v=mobile-account-top-3"><link rel="stylesheet" href="{% static 'bakery/workspace.css' %}?v=customer-products-3"></head>
-<body><link rel="stylesheet" href="{% static 'bakery/orders.css' %}?v=accounting-8">{% if accounting_user %}<link rel="stylesheet" href="{% static 'bakery/accounting.css' %}?v=2">{% endif %}<link rel="stylesheet" href="{% static 'bakery/cakes.css' %}?v=1"><div class="app-shell">
+<body><link rel="stylesheet" href="{% static 'bakery/orders.css' %}?v=default-list-2">{% if accounting_user %}<link rel="stylesheet" href="{% static 'bakery/accounting.css' %}?v=2">{% endif %}<link rel="stylesheet" href="{% static 'bakery/cakes.css' %}?v=1"><div class="app-shell">
 <aside class="sidebar"><a class="brand" href="{% url 'dashboard' %}"><img class="brand-icon" src="{% static 'bakery/logo.png' %}" alt="" width="43" height="43"><span>bakery<span class="brand-caption">A better day, baked in.</span></span></a>
 <div class="workspace-label">{% if office_user %}BAKERY WORKSPACE{% elif production_user %}PRODUCTION WORKSPACE{% elif accounting_only %}ACCOUNTING WORKSPACE{% else %}YOUR BAKERY{% endif %}</div>
 <nav aria-label="Main navigation">
@@ -14,7 +14,6 @@
 <a href="{% url 'customers' %}" class="{% if request.resolver_match.url_name == 'customers' or request.resolver_match.url_name == 'catalog' or request.resolver_match.url_name == 'customer-detail' or request.resolver_match.url_name == 'customer-edit' or request.resolver_match.url_name == 'customer-new' %}active{% endif %}"><span aria-hidden="true">♧</span> Customers</a>
 <a href="{% url 'products' %}" class="{% if request.resolver_match.url_name == 'products' or request.resolver_match.url_name == 'product-detail' or request.resolver_match.url_name == 'product-prices' or request.resolver_match.url_name == 'price-records' or kind == 'products' or kind == 'overrides' %}active{% endif %}"><span aria-hidden="true">▦</span> Products &amp; Pricing</a>
 <div class="workspace-label nav-label">WORKSPACE TOOLS</div>
-<a href="{% url 'imports' %}" class="{% if request.resolver_match.url_name == 'imports' %}active{% endif %}"><span aria-hidden="true">↥</span> Import data</a>
 <a href="{% url 'administration' %}" class="{% if '/administration/' in request.path and kind != 'products' and kind != 'overrides' %}active{% endif %}"><span aria-hidden="true">⚙</span> Administration</a>
 {% endif %}
 <a href="{% url 'account' %}" class="{% if request.resolver_match.url_name == 'account' %}active{% endif %}"><span aria-hidden="true">◎</span> My account</a>

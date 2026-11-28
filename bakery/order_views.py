@@ -5,13 +5,15 @@ from decimal import Decimal
 from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Sum
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
+from django.views.decorators.cache import never_cache
 
 from bakery import models as m
 from bakery.services.access import locations_for, orders_for, is_office, is_production
@@ -20,7 +22,7 @@ from bakery.services.orders import (
     create_draft, submit_order, change_status, update_fulfillment, TRANSITIONS, FULFILLMENT_STATUSES,
 )
 from bakery.services.pricing import PricingBook
-from bakery.services.catalog import catalog_links
+from bakery.services.catalog import catalog_links, default_product_ids, update_default_product, default_list_state, replace_default_products
 from bakery.services.notifications import has_new_orders, mark_orders_seen
 from bakery.views import office_required, paginate
 
@@ -41,6 +43,48 @@ class OrderForm(forms.Form):
 
 class DateFilter(forms.Form):
     date = forms.DateField(required=False, widget=forms.DateInput(attrs={'type': 'date'}))
+
+
+class DefaultListForm(forms.Form):
+    selection_token = forms.CharField(widget=forms.HiddenInput)
+    products = forms.MultipleChoiceField(required=False)
+
+    def __init__(self, *args, links, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['products'].choices = [(str(link.product_id), link.product.product_name) for link in links]
+
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+@never_cache
+def default_list_editor(request):
+    chosen = request.POST.get('location', '') if request.method == 'POST' else request.GET.get('location', '')
+    if not chosen.isdecimal():
+        raise Http404
+    location = get_object_or_404(locations_for(request.user).select_related('customer'),
+        pk=chosen, active=True, customer__active=True)
+    links = catalog_links(location.customer)
+    state = default_list_state(location)
+    initial = {'products': [str(pk) for pk in state['product_ids']], 'selection_token': signing.dumps(
+        {'user': request.user.pk, 'location': location.pk, 'state': state}, salt='default-list-editor', compress=True)}
+    form = DefaultListForm(request.POST if request.method == 'POST' else None, links=links, initial=initial)
+    if request.method == 'POST' and form.is_valid():
+        try:
+            token = signing.loads(form.cleaned_data['selection_token'], salt='default-list-editor', max_age=43200)
+            if token['user'] != request.user.pk or token['location'] != location.pk:
+                raise signing.BadSignature
+            replace_default_products(request.user, location.pk, {int(pk) for pk in form.cleaned_data['products']},
+                expected_state=token['state'])
+        except (signing.BadSignature, KeyError, TypeError):
+            form.add_error(None, 'This selection expired or is invalid. Reload the page before saving again.')
+        except ValidationError as exc:
+            form.add_error(None, exc)
+        else:
+            messages.success(request, 'Default list saved. Checked products will appear in your default list.')
+            return redirect(reverse('default-list-editor') + f'?location={location.pk}')
+    selected = set(form['products'].value() or [])
+    return render(request, 'bakery/default_list_editor.html', {'form': form, 'location': location,
+        'rows': [(link, str(link.product_id) in selected) for link in links], 'selected_count': len(selected)})
 
 
 class FulfillmentForm(forms.Form):
@@ -73,6 +117,9 @@ def new_order(request):
     except ValidationError as exc:
         dates, error = [], '; '.join(exc.messages)
     links = catalog_links(location.customer)
+    defaults = default_product_ids(location)
+    for link in links:
+        link.is_default = link.product_id in defaults
     mapped_ids = defaultdict(list)
     for product_id, external_id in m.ProductIdMapping.objects.filter(
         product_id__in=[link.product_id for link in links]
@@ -126,7 +173,27 @@ def new_order(request):
     return render(request, 'bakery/order_form.html', {'form': form, 'rows': rows, 'location': location,
         'setup_error': error, 'has_dates': bool(dates), 'pricing_date': pricing_date,
         'categories': sorted({link.product.category for link in links if link.product.category}),
-        'product_count': len(links)})
+        'product_count': len(links), 'default_count': len(defaults),
+        'default_scope': (request.POST if request.method == 'POST' else request.GET).get('catalog_scope') != 'full'
+        and bool(defaults) and not any(
+            value and key.startswith('qty_') and int(key[4:]) not in defaults for key, value in initial.items())})
+
+
+@require_POST
+@login_required
+def order_default_product(request):
+    location = request.POST.get('location', '')
+    product = request.POST.get('product', '')
+    if not location.isdecimal() or not product.isdecimal():
+        return JsonResponse({'error': 'Choose a valid customer location and product.'}, status=400)
+    try:
+        ids = update_default_product(request.user, int(location), int(product), request.POST.get('action'))
+    except ValidationError as exc:
+        response = JsonResponse({'error': '; '.join(exc.messages)}, status=400)
+    else:
+        response = JsonResponse({'product_ids': sorted(ids), 'count': len(ids)})
+    response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @login_required
@@ -154,7 +221,7 @@ def order_prices(request):
 @login_required
 def order_list(request):
     opened_at = timezone.now()
-    records = orders_for(request.user).select_related('customer', 'customer_location').order_by('requested_delivery_date', '-created_at')
+    records = orders_for(request.user).select_related('customer', 'customer_location')
     form = DateFilter(request.GET)
     if form.is_valid() and form.cleaned_data['date']:
         records = records.filter(requested_delivery_date=form.cleaned_data['date'])
@@ -170,6 +237,8 @@ def order_list(request):
         records = records.filter(status=m.OrderStatus.SUBMITTED, requires_approval=True)
     else:
         scope = 'all'
+    delivery_sort = '-requested_delivery_date' if scope == 'all' else 'requested_delivery_date'
+    records = records.order_by(delivery_sort, '-created_at', '-pk')
     totals = records.aggregate(value=Sum('total'))
     if not form.errors and not request.GET.get('date') and scope in ('all', 'pending'):
         mark_orders_seen(request.user, opened_at)

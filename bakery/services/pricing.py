@@ -27,7 +27,7 @@ def current_period(queryset, pricing_date):
 
 
 class PricingBook:
-    """One date/account and three queries, independent of catalog size."""
+    """One date/account and four queries, independent of catalog size."""
 
     def __init__(self, customer, pricing_date, *, links=None):
         if not isinstance(pricing_date, date):

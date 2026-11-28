@@ -62,7 +62,7 @@ def dashboard(request):
             ('Customer accounts', 'Bring your customer list into one place.', counts['customers'] > 0, 'customers'),
             ('Customer delivery details', 'Keep customer contact and delivery details together.', counts['locations'] > 0, 'customers'),
             ('Product catalog', 'Preserve product codes, packs, and familiar names.', counts['products'] > 0, 'products'),
-            ('Customer product access', 'Assign permitted products and customer item numbers.', counts['links'] > 0, 'imports'),
+            ('Customer product access', 'Assign permitted products and customer item numbers.', counts['links'] > 0, 'customers'),
             ('Zone pricing', 'Add effective dates and each zone’s prices.', m.ProductZonePrice.objects.filter(active=True).exists(), 'products'),
             ('Customer delivery calendars', 'Set each customer’s delivery days, deadlines, and late-order rules.', m.CustomerDeliveryRule.objects.exists(), 'administration'),
             ('Logins & access', 'Manage logins, roles, and customer assignments.', m.CustomerAccess.objects.filter(active=True).exists(), 'workspace-users'),

@@ -1,0 +1,17 @@
+# Shared default product lists
+
+Each customer location has its own default product list, shared by everyone assigned to that location. **Edit default list**, available from the customer home, product catalog and New order page, opens a separate selection screen. Check the products that should appear, uncheck those to remove, then choose **Save default list**. Search and Select/Clear visible preserve checked products hidden by search. Saving does not place an order or change pricing. A signed selection token rejects stale or tampered saves so one editor cannot silently replace another person's newer list. On New order, choose **Default list** for usual items or **Full catalog** for all active standard products. Use **Add to default** and **Remove from default** on each product. Changes save immediately without creating an order or changing entered quantities. **In this order** shows all products with quantities, even when they are outside the default list.
+
+The initial default comes from the office-configured suggested list when one exists. Until a location customizes its list, office starter settings still apply. The first change copies that starter selection into the location's saved list. Later office starter changes do not replace a saved location list. Removing every default preserves an intentionally empty list; the next order opens the full catalog so ordering remains available.
+
+Default membership controls the starting view, not purchase eligibility. All active standard products can be browsed and ordered using the customer's own zone/special prices. Unpriced products remain visible but cannot be ordered until pricing is available. Inactive products and bespoke cake products are excluded. Existing customer SKUs, VendorIDs and display names remain attached to their products regardless of default membership.
+
+List switching, searching, saving defaults and changing delivery dates retain the order's entered quantities. Totals include every selected product, including products outside the current list/filter. Reordering an order with products outside the default opens the full view with those quantities visible.
+
+The existing customer Product settings editor now provides a **suggested starting list** and account item metadata. Its legacy FULL/CUSTOM/AUTO values are preserved in the database; none restricts the full active ordering catalog.
+
+`POST /orders/default-products/` accepts `location`, `product` and `action` (`add` or `remove`) with an authenticated session and CSRF token. It returns the active default `product_ids` and `count`. The server verifies current location access and product availability, serializes updates per location, and mutates only the requested product. Different users' changes to other products are retained. Invalid actions/products are rejected; foreign or inactive locations cannot be changed.
+
+Migration `0016_location_default_product_lists` adds the saved-list model and its product relation. It does not rewrite customer records, historical orders, prices or existing suggested lists. Run migrations before using the updated ordering page.
+
+Tests cover shared and sibling-location behavior, empty lists, full-catalog purchasing, authorization, CSRF, missing prices, inactive/bespoke products, per-product update safety, reorder visibility and validation recovery. Browser checks also cover saved preferences across logins, mobile layout, retained quantities, filtering, request failures and submission from the full catalog.

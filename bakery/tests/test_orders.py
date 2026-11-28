@@ -191,19 +191,20 @@ class OrderingTests(FoundationFixture):
                                               effective_date=self.delivery)
         response = self.client.get(reverse('order-prices'), {'location': self.location.pk, 'date': self.delivery.isoformat()})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['prices'], {str(self.product.pk): '2375'})
+        self.assertEqual(response.json()['prices'], {str(self.product.pk): '2375', str(self.restricted.pk): None})
         self.assertEqual(response['Cache-Control'], 'private, no-store')
         self.assertEqual(self.client.get(reverse('order-prices'), {'location': self.other_location.pk,
             'date': self.delivery.isoformat()}).status_code, 404)
         self.assertEqual(self.client.get(reverse('order-prices'), {'location': self.location.pk, 'date': '2026-10-07'}).status_code, 400)
         self.assertFalse(m.Order.objects.exists())
 
-    def test_inactive_custom_list_does_not_fall_back_to_full_catalog(self):
+    def test_empty_suggested_list_does_not_block_full_catalog(self):
         self.link.active = False
         self.link.save()
         response = self.client.get(reverse('order-new'), {'location': self.location.pk})
-        self.assertEqual(response.context['rows'], [])
-        self.assertNotContains(response, 'Private pastry')
+        self.assertEqual(response.context['default_count'], 0)
+        self.assertFalse(response.context['default_scope'])
+        self.assertEqual(len(response.context['rows']), 2)
 
     def test_product_list_can_be_browsed_before_calendar_is_configured(self):
         self.rule.delete()
@@ -236,7 +237,7 @@ class OrderingTests(FoundationFixture):
 
     def test_unknown_quantity_post_is_rejected(self):
         response = self.client.post(reverse('order-new'), {'location': self.location.pk,
-            'delivery_date': self.delivery.isoformat(), f'qty_{self.product.pk}': 3, f'qty_{self.restricted.pk}': 1})
+            'delivery_date': self.delivery.isoformat(), f'qty_{self.product.pk}': 3, 'qty_999999999': 1})
         self.assertContains(response, 'no longer available')
         self.assertFalse(m.Order.objects.exists())
 
@@ -249,10 +250,16 @@ class OrderingTests(FoundationFixture):
 
     def test_deactivated_product_blocks_submission(self):
         order = self.draft()
-        self.link.active = False
-        self.link.save()
+        self.product.active = False
+        self.product.save()
         with self.assertRaises(ValidationError):
             submit_order(self.user, order.pk)
+
+    def test_removing_product_from_suggested_default_does_not_block_submission(self):
+        order = self.draft()
+        self.link.active = False
+        self.link.save()
+        self.assertEqual(submit_order(self.user, order.pk).status, m.OrderStatus.SUBMITTED)
 
     def test_cutoff_rechecked_at_submission_and_approval(self):
         order = self.draft()
@@ -301,6 +308,36 @@ class OrderingTests(FoundationFixture):
         self.assertNotContains(self.client.get(reverse('orders')), order.order_number)
         self.assertContains(self.client.get(reverse('orders'), {'scope': 'all', 'date': '2026-10-06'}), order.order_number)
 
+    def test_history_sorts_latest_delivery_first_across_pages_and_date_filters(self):
+        orders = m.Order.objects.bulk_create([m.Order(order_number=f'HISTORY-{i}', customer=self.customer,
+            customer_location=self.location, order_date=self.delivery, created_by=self.user,
+            requested_delivery_date=self.delivery + timedelta(days=i % 4), status=m.OrderStatus.DELIVERED,
+            total=1, subtotal=1) for i in range(36)])
+        m.Order.objects.create(order_number='OTHER-CUSTOMER-HISTORY', customer=self.other,
+            customer_location=self.other_location, order_date=self.delivery,
+            requested_delivery_date=self.delivery + timedelta(days=100), status=m.OrderStatus.DELIVERED)
+        expected = sorted(orders, key=lambda order: (order.requested_delivery_date, order.pk), reverse=True)
+        first = self.client.get(reverse('orders'))
+        second = self.client.get(reverse('orders'), {'page': 2})
+        self.assertEqual([order.pk for order in first.context['page']], [order.pk for order in expected[:30]])
+        self.assertEqual([order.pk for order in second.context['page']], [order.pk for order in expected[30:]])
+        self.assertNotContains(first, 'OTHER-CUSTOMER-HISTORY')
+        day = self.delivery + timedelta(days=1)
+        filtered = self.client.get(reverse('orders'), {'date': day.isoformat()})
+        self.assertEqual([order.pk for order in filtered.context['page']],
+            [order.pk for order in expected if order.requested_delivery_date == day])
+
+    def test_pending_orders_keep_earliest_delivery_first(self):
+        records = [m.Order.objects.create(order_number=f'PENDING-SORT-{i}', customer=self.customer,
+            customer_location=self.location, order_date=self.delivery,
+            requested_delivery_date=self.delivery + timedelta(days=offset), status=m.OrderStatus.SUBMITTED)
+            for i, offset in enumerate([3, 0, 2])]
+        self.client.force_login(self.office)
+        pending = self.client.get(reverse('orders'))
+        self.assertEqual([order.pk for order in pending.context['page']], [records[i].pk for i in [1, 2, 0]])
+        history = self.client.get(reverse('orders'), {'scope': 'all'})
+        self.assertEqual([order.pk for order in history.context['page']], [records[i].pk for i in [0, 2, 1]])
+
     def test_office_dashboard_groups_orders_by_status_and_filters_delivery_date(self):
         first = submit_order(self.user, self.draft().pk)
         second = submit_order(self.user, self.draft(2).pk)
@@ -338,8 +375,8 @@ class OrderingTests(FoundationFixture):
 
     def test_reorder_warns_when_product_removed(self):
         order = submit_order(self.user, self.draft().pk)
-        self.link.active = False
-        self.link.save()
+        self.product.active = False
+        self.product.save()
         self.assertContains(self.client.get(reverse('order-new'), {'location': self.location.pk, 'reorder': order.pk}), 'Unavailable products omitted')
 
     def test_all_new_screens_render(self):

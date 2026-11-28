@@ -306,7 +306,7 @@ def identify(kind, values):
         return {'product': product, 'zone': values.pop('zone'), 'effective_date': values.pop('effective_date')}
     if kind == 'price_overrides':
         if not product_is_available(customer, product):
-            raise ValueError('Choose an active product available in this customer\'s catalog. If the customer has a custom product list, enable the product there first.')
+            raise ValueError('Choose an active product from the standard product catalog.')
         return {'customer': customer, 'product': product, 'effective_date': values.pop('effective_date')}
     code = values.pop('location_code')
     location = referenced(m.CustomerLocation, customer=customer, location_code=code)

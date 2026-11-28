@@ -113,6 +113,8 @@ def detail_context(request, cake, form=None):
         value = cake.details.get(key)
         if value in ('', None, False):
             continue
+        if key == 'pickup_time':
+            value = cake.pickup_time_display
         if isinstance(field, forms.ChoiceField):
             value = dict(field.choices).get(value, value)
         detail_rows.append((field.label or key.replace('_', ' ').capitalize(), value))

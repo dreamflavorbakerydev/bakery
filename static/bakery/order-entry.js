@@ -15,6 +15,10 @@
     const search = document.getElementById('product-search');
     const category = document.getElementById('product-category');
     const selectedOnly = document.getElementById('selected-only');
+    const catalogScopes = [...form.querySelectorAll('[name="catalog_scope"]')];
+    const defaultButtons = [...form.querySelectorAll('[data-default-product]')];
+    const defaultStatus = document.getElementById('default-list-status');
+    let savingDefaults = false;
     const review = document.getElementById('review-order');
     const status = document.getElementById('order-status');
     const totalOutput = document.getElementById('order-total');
@@ -36,10 +40,16 @@
             const selected = Number(row.querySelector('.quantity-input').value) > 0;
             row.hidden = !row.dataset.search.toLocaleLowerCase().includes(query)
                 || (category.value && row.dataset.category !== category.value)
+                || (!selectedOnly.checked && form.querySelector('[name="catalog_scope"]:checked')?.value === 'default'
+                    && row.dataset.default !== 'true')
                 || (selectedOnly.checked && !selected);
             if (!row.hidden) visible += 1;
         });
-        document.getElementById('product-count').textContent = `Showing ${visible} of ${rows.length} products`;
+        const defaultView = form.querySelector('[name="catalog_scope"]:checked')?.value === 'default';
+        const scopeCount = defaultView ? rows.filter(row => row.dataset.default === 'true').length : rows.length;
+        document.getElementById('product-count').textContent = selectedOnly.checked
+            ? `Showing ${visible} products in this order`
+            : `Showing ${visible} of ${scopeCount} products ${defaultView ? 'in your default list' : 'in the full catalog'}`;
         document.getElementById('product-empty').hidden = visible !== 0;
     }
 
@@ -86,7 +96,7 @@
         else if (missingPrice) status.textContent = 'A selected product has no price for this date. Set its quantity to 0 or choose another date.';
         else if (tooLarge) status.textContent = 'This order is too large. Reduce the quantities or contact the bakery.';
         else if (!selected) status.textContent = 'Enter quantities to start your order.';
-        else status.textContent = 'Your total includes all selected products, including those hidden by search.';
+        else status.textContent = 'Your total includes all selected products, including those outside the current list or search.';
         filterProducts();
     }
 
@@ -140,6 +150,45 @@
     search.addEventListener('input', filterProducts);
     category.addEventListener('change', filterProducts);
     selectedOnly.addEventListener('change', filterProducts);
+    catalogScopes.forEach(input => input.addEventListener('change', filterProducts));
+    defaultButtons.forEach(button => button.addEventListener('click', async () => {
+        if (savingDefaults) return;
+        savingDefaults = true;
+        defaultButtons.forEach(item => item.disabled = true);
+        defaultStatus.textContent = 'Saving the default list…';
+        const row = button.closest('.order-product');
+        const body = new URLSearchParams({
+            location: form.elements.location.value,
+            product: row.dataset.productId,
+            action: row.dataset.default === 'true' ? 'remove' : 'add',
+        });
+        try {
+            const response = await fetch(form.dataset.defaultsUrl, {
+                method: 'POST', credentials: 'same-origin', body,
+                headers: {'X-CSRFToken': form.querySelector('[name="csrfmiddlewaretoken"]').value, 'Accept': 'application/json'},
+                signal: AbortSignal.timeout(15000),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'The default list could not be saved. Refresh and try again.');
+            const ids = new Set(data.product_ids.map(String));
+            rows.forEach(item => {
+                const included = ids.has(item.dataset.productId);
+                item.dataset.default = String(included);
+                const toggle = item.querySelector('[data-default-product]');
+                toggle.setAttribute('aria-pressed', String(included));
+                toggle.textContent = included ? 'Remove from default' : 'Add to default';
+                toggle.setAttribute('aria-label', `${toggle.textContent}: ${item.querySelector('.order-product-name').textContent}`);
+            });
+            document.getElementById('default-product-count').textContent = data.count;
+            defaultStatus.textContent = 'Default list saved for everyone ordering for this location.';
+            filterProducts();
+        } catch (error) {
+            defaultStatus.textContent = error.message || 'The default list could not be saved. Please try again.';
+        } finally {
+            savingDefaults = false;
+            defaultButtons.forEach(item => item.disabled = false);
+        }
+    }));
     date?.addEventListener('change', refreshPrices);
     retry.addEventListener('click', refreshPrices);
     form.addEventListener('submit', event => {
