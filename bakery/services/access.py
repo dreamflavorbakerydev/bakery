@@ -1,6 +1,6 @@
 from django.core.exceptions import PermissionDenied
 from django.db.models import F
-from bakery.models import Customer, CustomerAccess, CustomerLocation, Order
+from bakery.models import Customer, CustomerAccess, CustomerLocation, LoginPreferences, Order
 from bakery.services.catalog import catalog_links
 
 
@@ -14,6 +14,14 @@ def is_production(user):
 
 def is_accounting(user):
     return is_office(user) or (user.is_authenticated and user.is_active and user.has_perm('bakery.accounting_access'))
+
+
+def can_view_prices(user):
+    if not user.is_authenticated or not user.is_active:
+        return False
+    if is_accounting(user):
+        return True
+    return not LoginPreferences.objects.filter(user=user, hide_prices=True).exists()
 
 
 def assignments(user):

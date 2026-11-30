@@ -220,10 +220,11 @@ class WorkspaceTests(FoundationFixture):
     def test_product_id_validation_and_sku_changes(self):
         url = reverse('workspace-record-edit', args=['products', self.product.pk])
         response = self.client.post(url, self.product_post(product_ids='000101', sku=''))
-        self.assertContains(response, 'Enter a SKU to map the Product ID')
+        self.assertRedirects(response, reverse('product-detail', args=[self.product.pk]))
+        self.assertEqual(self.product.id_mappings.get().sku, '')
         response = self.client.post(url, self.product_post(product_ids='1' * 65))
         self.assertContains(response, '64 characters or fewer')
-        self.assertFalse(self.product.id_mappings.exists())
+        self.assertEqual(self.product.id_mappings.get().external_product_id, '000101')
         self.client.post(url, self.product_post(product_ids='000101, 000102'))
         before = m.MasterDataChange.objects.filter(source='workspace:product-ids').count()
         self.client.post(url, self.product_post(product_ids='000101, 000102'))

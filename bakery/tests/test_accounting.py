@@ -13,7 +13,7 @@ from django.urls import reverse
 from openpyxl import load_workbook
 
 from bakery import models as m
-from bakery.services.accounting import create_export, delivered_orders, repeat_download, selection_digest
+from bakery.services.accounting import create_export, delivered_orders, repeat_download, selection_digest, make_detail_csv
 from bakery.services.orders import create_draft, submit_order, update_fulfillment
 from bakery.tests.test_foundation import FoundationFixture
 
@@ -220,6 +220,56 @@ class AccountingTests(FoundationFixture):
         self.assertEqual(workbook['Line items'].freeze_panes, 'C5')
         self.assertEqual(workbook['Orders']['I5'].value, 63)
         self.assertEqual(workbook['Line items']['I5'].data_type, 's')
+
+    def test_full_skus_and_mapped_product_ids_are_frozen_in_csv_and_excel(self):
+        self.link.customer_sku = '669423598725'
+        self.link.save()
+        self.restricted.sku = '000123456789'
+        self.restricted.save()
+        for identifier in ['000101', '000102']:
+            m.ProductIdMapping.objects.create(product=self.product, sku='669423598725', external_product_id=identifier)
+        order = self.fulfill(self.order(), bread=3, pastry=0)
+        batch, content = create_export(self.office, 'data', selections=self.selections(order))
+        rows = list(csv.DictReader(StringIO(content.decode('utf-8-sig'))))
+        self.assertNotIn('Product code', rows[0])
+        self.assertEqual([row['SKU'] for row in rows], ['669423598725', '000123456789'])
+        self.assertEqual([row['Product ID'] for row in rows], ['000101, 000102', ''])
+        self.assertEqual(rows[0]['Fulfilled amount'], '63.00')
+        m.ProductIdMapping.objects.filter(product=self.product).delete()
+        m.ProductIdMapping.objects.create(product=self.product, external_product_id='CHANGED', sku='OTHER')
+        _, repeat = repeat_download(self.office, batch.pk, 'data')
+        self.assertEqual(content, repeat)
+        _, excel = repeat_download(self.office, batch.pk, 'xlsx')
+        workbook = load_workbook(BytesIO(excel))
+        sheet = workbook['Line items']
+        self.assertEqual(sheet['J4'].value, 'Product ID')
+        self.assertEqual(sheet['J5'].value, '000101, 000102')
+        for coordinate, expected in [('I5', '669423598725'), ('I6', '000123456789')]:
+            self.assertEqual(sheet[coordinate].value, expected)
+            self.assertEqual(sheet[coordinate].data_type, 's')
+            self.assertEqual(sheet[coordinate].number_format, '@')
+        self.assertEqual(sheet['R5'].value, 63)
+        workbook.close()
+
+    def test_legacy_snapshot_keeps_product_code_in_saved_and_alternate_formats(self):
+        order = self.order()
+        batch, _ = create_export(self.office, 'data', selections=self.selections(order))
+        entry = batch.entries.get()
+        for line in entry.snapshot['lines']:
+            line.pop('product_id')
+            line['product_code'] = 'LEGACY-MASTER-CODE'
+        entry.save()
+        batch.detail_csv_content = make_detail_csv([entry.snapshot])
+        batch.save()
+        _, content = repeat_download(self.office, batch.pk, 'data')
+        rows = list(csv.DictReader(StringIO(content.decode('utf-8-sig'))))
+        self.assertEqual(rows[0]['Product code'], 'LEGACY-MASTER-CODE')
+        self.assertNotIn('Product ID', rows[0])
+        _, excel = repeat_download(self.office, batch.pk, 'xlsx')
+        workbook = load_workbook(BytesIO(excel))
+        self.assertEqual(workbook['Line items']['J4'].value, 'Product code')
+        self.assertEqual(workbook['Line items']['J5'].value, 'LEGACY-MASTER-CODE')
+        workbook.close()
 
     def test_all_matching_export_crosses_pagination_and_keeps_every_order_line(self):
         first = self.order()

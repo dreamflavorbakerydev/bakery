@@ -1,6 +1,7 @@
 (() => {
     const form = document.getElementById('order-form');
     if (!form) return;
+    const showPrices = form.dataset.showPrices !== 'false';
     const rows = [...form.querySelectorAll('.order-product')];
     rows.forEach(row => {
         const name = row.querySelector('.order-product-name');
@@ -66,12 +67,16 @@
             const output = row.querySelector('[data-line-total]');
             if (!valid) {
                 invalid = true;
-                output.textContent = '—';
+                if (output) output.textContent = '—';
                 return;
             }
             if (quantity > 0) {
                 selected += 1;
                 quantities += quantity;
+            }
+            if (!showPrices) {
+                if (quantity > 0 && row.dataset.orderable !== 'true') missingPrice = true;
+                return;
             }
             if (!pricesReady) {
                 output.textContent = '—';
@@ -85,18 +90,18 @@
             }
         });
         const tooLarge = total > 99999999999999n;
-        totalOutput.textContent = !pricesReady || missingPrice || invalid ? '—' : money(total);
+        if (totalOutput) totalOutput.textContent = !pricesReady || missingPrice || invalid ? '—' : money(total);
         document.getElementById('selection-count').textContent = `${selected} product${selected === 1 ? '' : 's'} selected · ${quantities} selling units`;
         review.disabled = form.dataset.canOrder !== 'true' || !pricesReady || !selected || invalid || missingPrice || tooLarge;
-        if (loading) status.textContent = 'Updating prices for your delivery date…';
-        else if (!pricesReady) status.textContent = 'Prices could not be updated. Retry before reviewing your order.';
+        if (loading) status.textContent = showPrices ? 'Updating prices for your delivery date…' : 'Checking availability for your delivery date…';
+        else if (!pricesReady) status.textContent = showPrices ? 'Prices could not be updated. Retry before reviewing your order.' : 'Availability could not be checked. Retry before reviewing your order.';
         else if (form.dataset.hasDates !== 'true') status.textContent = 'Delivery dates need to be configured before you can order.';
-        else if (form.dataset.canOrder !== 'true') status.textContent = 'Your pricing needs bakery review before you can order.';
+        else if (form.dataset.canOrder !== 'true') status.textContent = 'Your account needs bakery review before you can order.';
         else if (invalid) status.textContent = 'Enter whole quantities from 0 to 100,000.';
-        else if (missingPrice) status.textContent = 'A selected product has no price for this date. Set its quantity to 0 or choose another date.';
+        else if (missingPrice) status.textContent = showPrices ? 'A selected product has no price for this date. Set its quantity to 0 or choose another date.' : 'A selected product is unavailable for this date. Set its quantity to 0 or choose another date.';
         else if (tooLarge) status.textContent = 'This order is too large. Reduce the quantities or contact the bakery.';
         else if (!selected) status.textContent = 'Enter quantities to start your order.';
-        else status.textContent = 'Your total includes all selected products, including those outside the current list or search.';
+        else status.textContent = showPrices ? 'Your total includes all selected products, including those outside the current list or search.' : 'Your order includes all selected products, including those outside the current list or search.';
         filterProducts();
     }
 
@@ -109,7 +114,7 @@
         loading = true;
         retry.hidden = true;
         form.setAttribute('aria-busy', 'true');
-        rows.forEach(row => row.querySelector('[data-price]').textContent = 'Updating…');
+        rows.forEach(row => { const price = row.querySelector('[data-price]'); if (price) price.textContent = 'Updating…'; });
         updateOrder();
         try {
             const url = new URL(form.dataset.pricesUrl, window.location.origin);
@@ -121,16 +126,21 @@
             const data = await response.json();
             if (currentRevision !== revision) return;
             rows.forEach(row => {
+                if (!showPrices) {
+                    row.dataset.orderable = String(data.availability?.[row.dataset.productId] === true);
+                    return;
+                }
                 const cents = data.prices[row.dataset.productId];
                 row.dataset.unitCents = cents == null ? '' : cents;
                 row.querySelector('[data-price]').textContent = cents == null ? 'Price unavailable' : money(BigInt(cents));
             });
-            document.getElementById('pricing-date').textContent = new Date(data.date + 'T12:00:00').toLocaleDateString('en-US',
+            const pricingDate = document.getElementById('pricing-date');
+            if (pricingDate) pricingDate.textContent = new Date(data.date + 'T12:00:00').toLocaleDateString('en-US',
                 {month: 'short', day: 'numeric', year: 'numeric'});
             pricesReady = true;
         } catch (error) {
             if (currentRevision !== revision) return;
-            rows.forEach(row => row.querySelector('[data-price]').textContent = 'Price unavailable');
+            rows.forEach(row => { const price = row.querySelector('[data-price]'); if (price) price.textContent = 'Price unavailable'; });
             retry.hidden = false;
         } finally {
             if (currentRevision === revision) {

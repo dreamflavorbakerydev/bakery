@@ -63,7 +63,7 @@ def submit_request(user, data, submission_key):
     return cake
 
 
-def order_notes(cake):
+def order_notes(cake, *, include_prices=True):
     labels = {name: field.label or name.replace('_', ' ').capitalize()
         for name, field in CakeRequestForm(user=cake.reviewed_by, instance=cake).fields.items()}
     parts = [f'Custom cake request {cake.reference}', f'Needed: {cake.date_needed}']
@@ -72,10 +72,11 @@ def order_notes(cake):
             if key == 'pickup_time':
                 value = cake.pickup_time_display
             parts.append(f'{labels.get(key, key.replace("_", " ").capitalize())}: {value}')
-    parts.append(f'Price includes cake ${cake.cake_price:.2f}, decorations ${cake.decoration_charge:.2f}, '
-        f'other charges ${cake.other_charge:.2f}, delivery ${cake.delivery_fee:.2f}.')
-    # Deposits describe money recorded by the office; they do not reduce invoice revenue.
-    parts.append(f'Deposit recorded: ${cake.deposit_paid:.2f}. Invoice total is the full fulfilled amount.')
+    if include_prices:
+        parts.append(f'Price includes cake ${cake.cake_price:.2f}, decorations ${cake.decoration_charge:.2f}, '
+            f'other charges ${cake.other_charge:.2f}, delivery ${cake.delivery_fee:.2f}.')
+        # Deposits describe money recorded by the office; they do not reduce invoice revenue.
+        parts.append(f'Deposit recorded: ${cake.deposit_paid:.2f}. Invoice total is the full fulfilled amount.')
     return '\n'.join(parts)
 
 
@@ -112,7 +113,7 @@ def review_request(user, pk, data, *, create_order=False):
     if create_order and not order:
         # A unique, inactive product preserves this cake's recipe in production without adding it to the regular catalog.
         product = m.Product.objects.create(internal_product_code=f'CUSTOM-CAKE-{cake.pk}',
-            product_name=cake.order_label, description=order_notes(cake), category='Custom cakes',
+            product_name=cake.order_label, description=order_notes(cake), category='Cakes',
             size=cake.details.get('cake_size', ''), pack_size=1, unit_of_measure='cake', active=False)
         now = timezone.now()
         order = m.Order.objects.create(order_number='B-' + uuid.uuid4().hex[:24].upper(),

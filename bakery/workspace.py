@@ -383,6 +383,8 @@ def user_create(request):
         with transaction.atomic():
             user = form.save()
             user.groups.add(form.cleaned_data['role'])
+            preferences = m.LoginPreferences.objects.create(user=user, hide_prices=form.cleaned_data['hide_prices'])
+            record_change(preferences, {}, 'workspace:login-prices', request.user)
             # Audit only account metadata, never passwords or password hashes.
             m.MasterDataChange.objects.create(model_name='auth.User', record_key=str(user.pk), actor=request.user,
                 source='workspace:user-created', after={'username': user.username, 'role': form.cleaned_data['role'].name})
@@ -411,7 +413,7 @@ def user_edit(request, pk):
                 for field in access_form.visible_fields():
                     field.field.disabled = True
     if request.method == 'POST':
-        if not can_edit_login and any(key in request.POST for key in ('username', 'role', 'first_name', 'last_name', 'email', 'is_active')):
+        if not can_edit_login and any(key in request.POST for key in ('username', 'role', 'first_name', 'last_name', 'email', 'is_active', 'hide_prices')):
             raise PermissionDenied
         login_valid = form.is_valid() if form else True
         access_valid = access_forms.is_valid() if access_submitted and access_forms else not access_submitted
@@ -431,6 +433,11 @@ def user_edit(request, pk):
                         named_roles = person.groups.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'ACCOUNTING', 'CUSTOMER'])
                         person.groups.remove(*named_roles)
                         person.groups.add(role)
+                        preferences, created = m.LoginPreferences.objects.get_or_create(user=person)
+                        price_before = {} if created else snapshot(preferences)
+                        preferences.hide_prices = form.cleaned_data['hide_prices']
+                        preferences.save()
+                        record_change(preferences, price_before, 'workspace:login-prices', request.user)
                         m.MasterDataChange.objects.create(model_name='auth.User', record_key=str(person.pk),
                             actor=request.user, source='workspace:user-edited', before=before,
                             after={'username': person.username, 'is_active': person.is_active, 'role': role.name})

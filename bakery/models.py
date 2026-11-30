@@ -113,6 +113,11 @@ class CustomerAccess(Timestamped):
         return f'{self.user} → {self.location or "Retired customer assignment"}'
 
 
+class LoginPreferences(Timestamped):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='login_preferences')
+    hide_prices = models.BooleanField(default=False)
+
+
 class Product(Timestamped):
     internal_product_code = models.CharField(max_length=50, unique=True)
     sku = models.CharField('SKU', max_length=64, blank=True, db_index=True)
@@ -139,7 +144,7 @@ class Product(Timestamped):
 class ProductIdMapping(Timestamped):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='id_mappings')
     external_product_id = models.CharField('Product ID', max_length=64, db_index=True)
-    sku = models.CharField(max_length=64, db_index=True)
+    sku = models.CharField(max_length=64, db_index=True, blank=True)
 
     class Meta:
         ordering = ['external_product_id', 'sku']

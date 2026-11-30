@@ -66,9 +66,7 @@ class ProductForm(forms.ModelForm):
         cleaned = super().clean()
         identifiers = cleaned.get('product_ids', [])
         sku = cleaned.get('sku', '')
-        if identifiers and not sku:
-            self.add_error('sku', 'Enter a SKU to map the Product ID to this product.')
-        if identifiers and sku and m.ProductIdMapping.objects.filter(
+        if identifiers and m.ProductIdMapping.objects.filter(
                 external_product_id__in=identifiers, sku=sku).exclude(product=self.instance.pk).exists():
             self.add_error('product_ids', 'A Product ID / SKU pair is already assigned to another product.')
         return cleaned
@@ -333,21 +331,26 @@ class ZoneGridForm(forms.Form):
 
 class WorkspaceUserForm(UserCreationForm):
     role = forms.ModelChoiceField(queryset=Group.objects.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'ACCOUNTING', 'CUSTOMER']), empty_label='Choose a role')
+    hide_prices = forms.BooleanField(required=False, label='Hide prices for this login',
+        help_text='Hide prices and monetary totals on customer pages and prints. Bakery office and accounting roles retain their pricing access.')
 
     class Meta(UserCreationForm.Meta):
         model = get_user_model()
-        fields = ['username', 'first_name', 'last_name', 'email', 'role', 'password1', 'password2']
+        fields = ['username', 'first_name', 'last_name', 'email', 'role', 'hide_prices', 'password1', 'password2']
 
 
 class WorkspaceUserEditForm(forms.ModelForm):
     role = forms.ModelChoiceField(queryset=Group.objects.filter(name__in=['ADMINISTRATOR', 'BAKERY OFFICE', 'PRODUCTION', 'ACCOUNTING', 'CUSTOMER']), empty_label='Choose a role')
+    hide_prices = forms.BooleanField(required=False, label='Hide prices for this login',
+        help_text='Hide prices and monetary totals on customer pages and prints. Bakery office and accounting roles retain their pricing access.')
 
     class Meta:
         model = get_user_model()
-        fields = ['username', 'first_name', 'last_name', 'email', 'role', 'is_active']
+        fields = ['username', 'first_name', 'last_name', 'email', 'role', 'hide_prices', 'is_active']
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.initial['hide_prices'] = m.LoginPreferences.objects.filter(user_id=self.instance.pk, hide_prices=True).exists()
         if self.instance.is_superuser:
             self.fields['role'].initial = Group.objects.filter(name='ADMINISTRATOR').first()
             self.fields['role'].disabled = True

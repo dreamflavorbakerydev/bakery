@@ -23,7 +23,7 @@ FORMATS = {'data': ('Accounting CSV', 'text/csv; charset=utf-8', 'items.csv'),
            'xlsx': ('Excel workbook', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx')}
 LEGACY_FORMATS = {'csv': ('Original legacy CSV', 'text/csv; charset=utf-8', 'netsuite.csv')}
 ITEM_HEADERS = ['Order', 'ExternalID', 'Customer', 'Location', 'Delivery date', 'Order date', 'PO / reference',
-                'Product', 'SKU', 'Product code', 'Ordered quantity', 'Fulfilled quantity', 'Short quantity',
+                'Product', 'SKU', 'Product ID', 'Ordered quantity', 'Fulfilled quantity', 'Short quantity',
                 'Unit', 'Pack size', 'Unit price', 'Ordered amount', 'Fulfilled amount',
                 'Order line ID', 'Store name', 'Location ID', 'Store code', 'Store number',
                 'Address', 'City', 'State', 'ZIP']
@@ -93,8 +93,8 @@ def snapshot_order(order):
         if amount != line.line_total:
             raise ValidationError(f'{order.order_number} has inconsistent line totals. Review fulfillment before exporting.')
         lines.append({'id': line.pk, 'product': line.product_name,
-            'sku': line.customer_sku or line.product.sku or line.upc or line.product.internal_product_code,
-            'product_code': line.product.internal_product_code,
+            'sku': line.customer_sku or line.product.sku or line.upc or '',
+            'product_id': ', '.join(dict.fromkeys(mapping.external_product_id for mapping in line.product.id_mappings.all())),
             'ordered': line.quantity, 'fulfilled': line.effective_quantity,
             'unit': line.unit_of_measure, 'pack_size': line.pack_size,
             'unit_price': str(line.unit_price), 'ordered_amount': str(line.unit_price * line.quantity),
@@ -116,7 +116,7 @@ def item_rows(snapshots):
         for line in order['lines']:
             yield [order['order_number'], order['external_id'], order['customer'], delivery_location(order),
                 order['delivery_date'], order['order_date'], order['po'], line['product'], line['sku'],
-                line['product_code'], line['ordered'], line['fulfilled'], line['ordered'] - line['fulfilled'],
+                line.get('product_id', line.get('product_code', '')), line['ordered'], line['fulfilled'], line['ordered'] - line['fulfilled'],
                 line['unit'], line['pack_size'], Decimal(line['unit_price']), Decimal(line['ordered_amount']),
                 Decimal(line['amount']), str(line['id']), *location_columns(order)]
 
@@ -127,10 +127,19 @@ def safe_csv(value):
     return value
 
 
+def item_headers(snapshots):
+    headers = ITEM_HEADERS.copy()
+    # Alternate formats of historical batches must describe their saved identifiers.
+    if any('product_id' not in line and 'product_code' in line
+           for order in snapshots for line in order['lines']):
+        headers[9] = 'Product code'
+    return headers
+
+
 def make_detail_csv(snapshots):
     stream = io.StringIO(newline='')
     writer = csv.writer(stream)
-    writer.writerow(ITEM_HEADERS)
+    writer.writerow(item_headers(snapshots))
     writer.writerows([safe_csv(value) for value in row] for row in item_rows(snapshots))
     return stream.getvalue()
 
@@ -171,6 +180,7 @@ def make_excel(batch, snapshots):
                 if isinstance(value, str) and column not in date_columns:
                     cell.value = ILLEGAL_CHARACTERS_RE.sub('', value)
                     cell.data_type = 's'
+                    cell.number_format = '@'
                 else:
                     cell.value = date.fromisoformat(value) if column in date_columns else value
                 cell.font = Font(name='Calibri', size=11)
@@ -189,7 +199,7 @@ def make_excel(batch, snapshots):
     sheet('Orders', ['Order', 'ExternalID', 'Customer', 'Location', 'Delivery date', 'Order date', 'PO / reference',
                      'Ordered amount', 'Fulfilled amount', 'Store name', 'Location ID', 'Store code', 'Store number',
                      'Address', 'City', 'State', 'ZIP'], order_rows, (8, 9), (5, 6))
-    sheet('Line items', ITEM_HEADERS, item_rows(snapshots), (16, 17, 18), (5, 6))
+    sheet('Line items', item_headers(snapshots), item_rows(snapshots), (16, 17, 18), (5, 6))
     output = io.BytesIO()
     workbook.save(output)
     return output.getvalue()
@@ -242,7 +252,8 @@ def create_export(user, file_format, *, selections=None, filters=None, expected_
     snapshots = []
     for offset in range(0, len(orders), 200):
         group = orders[offset:offset + 200]
-        prefetch_related_objects(group, Prefetch('items', queryset=m.OrderItem.objects.select_related('product').order_by('pk')))
+        prefetch_related_objects(group, Prefetch('items', queryset=m.OrderItem.objects.select_related('product')
+            .prefetch_related('product__id_mappings').order_by('pk')))
         snapshots.extend(snapshot_order(order) for order in group)
         for order in group:
             order._prefetched_objects_cache.clear()

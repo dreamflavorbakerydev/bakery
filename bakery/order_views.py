@@ -16,7 +16,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from django.views.decorators.cache import never_cache
 
 from bakery import models as m
-from bakery.services.access import locations_for, orders_for, is_office, is_production
+from bakery.services.access import locations_for, orders_for, is_office, is_production, can_view_prices
 from bakery.services.delivery import available_delivery_dates
 from bakery.services.orders import (
     create_draft, submit_order, change_status, update_fulfillment, TRANSITIONS, FULFILLMENT_STATUSES,
@@ -43,6 +43,15 @@ class OrderForm(forms.Form):
 
 class DateFilter(forms.Form):
     date = forms.DateField(required=False, widget=forms.DateInput(attrs={'type': 'date'}))
+
+
+class BakePlanFilter(DateFilter):
+    category = forms.ChoiceField(required=False, label='Category')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        categories = m.Product.objects.exclude(category='').order_by('category').values_list('category', flat=True).distinct()
+        self.fields['category'].choices = [('', 'All categories')] + [(value, value) for value in categories]
 
 
 class DefaultListForm(forms.Form):
@@ -101,6 +110,7 @@ class FulfillmentForm(forms.Form):
 
 
 @login_required
+@never_cache
 def new_order(request):
     locations = locations_for(request.user).filter(active=True, customer__active=True).select_related('customer')
     chosen = request.POST.get('location') if request.method == 'POST' else request.GET.get('location')
@@ -213,12 +223,17 @@ def order_prices(request):
                   for product_id, link in book.links.items() for result in [book.resolve(link.product)]}
     except ValidationError as exc:
         return JsonResponse({'error': '; '.join(exc.messages)}, status=400)
-    response = JsonResponse({'date': day.isoformat(), 'prices': prices})
+    if can_view_prices(request.user):
+        payload = {'date': day.isoformat(), 'prices': prices}
+    else:
+        payload = {'date': day.isoformat(), 'availability': {key: value is not None for key, value in prices.items()}}
+    response = JsonResponse(payload)
     response['Cache-Control'] = 'private, no-store'
     return response
 
 
 @login_required
+@never_cache
 def order_list(request):
     opened_at = timezone.now()
     records = orders_for(request.user).select_related('customer', 'customer_location')
@@ -257,20 +272,26 @@ def order_notifications(request):
 
 
 @login_required
+@never_cache
 def order_detail(request, pk):
     order = get_object_or_404(orders_for(request.user).select_related('customer', 'customer_location'), pk=pk)
     return _order_detail_response(request, order)
 
 
 def _order_detail_response(request, order, fulfillment_form=None, status=200):
-    lines = list(order.items.select_related('product'))
+    lines = list(order.items.select_related('product').prefetch_related('product__id_mappings'))
     actions = [(status, m.OrderStatus(status).label) for status in TRANSITIONS.get(order.status, [])] if is_office(request.user) else []
     editable = is_office(request.user) and order.status in FULFILLMENT_STATUSES
     if editable and fulfillment_form is None:
         fulfillment_form = FulfillmentForm(order=order, lines=lines)
     rows = [(line, fulfillment_form[f'fulfilled_{line.pk}']) for line in lines] if editable else []
+    custom_cake = m.CakeRequest.objects.filter(order=order).first()
+    display_notes = order.notes
+    if custom_cake and not can_view_prices(request.user):
+        from bakery.services.cakes import order_notes
+        display_notes = order_notes(custom_cake, include_prices=False)
     return render(request, 'bakery/order_detail.html', {'order': order, 'lines': lines,
-        'custom_cake': m.CakeRequest.objects.filter(order=order).first(),
+        'custom_cake': custom_cake, 'display_notes': display_notes,
         'actions': actions, 'changes': order.changes.select_related('user').order_by('-created_at'),
         'fulfillment_form': fulfillment_form, 'fulfillment_rows': rows}, status=status)
 
@@ -325,7 +346,7 @@ def order_status(request, pk):
 def bake_plan(request):
     if not (is_office(request.user) or is_production(request.user)):
         raise PermissionDenied
-    form = DateFilter(request.GET if request.GET else {'date': timezone.localdate().isoformat()})
+    form = BakePlanFilter({'date': timezone.localdate().isoformat(), **request.GET.dict()})
     selected = form.cleaned_data.get('date') if form.is_valid() else None
     selected = selected or timezone.localdate()
     basis = 'delivery' if request.GET.get('basis') == 'delivery' else 'production'
@@ -333,7 +354,12 @@ def bake_plan(request):
     active = [m.OrderStatus.SUBMITTED, m.OrderStatus.CONFIRMED, m.OrderStatus.PRODUCTION, m.OrderStatus.READY_TO_PICK,
         m.OrderStatus.PICKED, m.OrderStatus.LOADED, m.OrderStatus.OUT_FOR_DELIVERY]
     base = m.OrderItem.objects.filter(order__status__in=active)
-    items = base.filter(**{field: selected}).select_related('product', 'order') if not form.errors else base.none()
+    category = form.cleaned_data.get('category', '') if form.is_valid() else ''
+    if form.errors:
+        base = base.none()
+    elif category:
+        base = base.filter(product__category=category)
+    items = base.filter(**{field: selected}).select_related('product', 'order').prefetch_related('product__id_mappings') if not form.errors else base.none()
     grouped = {}
     cake_by_product = dict(m.CakeRequest.objects.filter(order__status__in=active).values_list('product_id', 'pk'))
     for item in items:
@@ -349,10 +375,11 @@ def bake_plan(request):
         row['orders'].add(item.order_id)
         row['customers'].add(item.order.customer_id)
         row['delivery_dates'].add(item.order.requested_delivery_date)
-    rows = sorted(grouped.values(), key=lambda row: (row['product'].product_name, row['unit'], row['pack_size']))
+    rows = sorted(grouped.values(), key=lambda row: (row['product'].category.casefold(),
+        row['product'].product_name.casefold(), row['unit'], row['pack_size'], row['product'].pk))
     for row in rows:
         row['trays'] = (row['units'] + row['units_per_tray'] - 1) // row['units_per_tray'] if row['units_per_tray'] else None
     upcoming = base.order_by(field).values_list(field, flat=True).distinct()[:30]
     return render(request, 'bakery/bake_plan.html', {'rows': rows, 'filter_form': form, 'selected_date': selected,
-        'basis': basis, 'upcoming': upcoming, 'previous_date': selected - timedelta(days=1), 'next_date': selected + timedelta(days=1),
+        'basis': basis, 'category': category, 'upcoming': upcoming, 'previous_date': selected - timedelta(days=1), 'next_date': selected + timedelta(days=1),
         'units_total': sum(row['units'] for row in rows), 'product_count': len({row['product'].pk for row in rows})})

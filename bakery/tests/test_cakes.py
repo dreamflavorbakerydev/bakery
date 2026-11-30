@@ -52,6 +52,23 @@ class CakeTests(FoundationFixture):
         cake = self.cake()
         return review_request(self.office, cake.pk, self.review_data(cake), create_order=True)
 
+    def test_hidden_price_login_cannot_see_cake_payments_or_prices_in_order_notes(self):
+        cake = self.ordered()
+        self.assertContains(self.client.get(reverse('order-detail', args=[cake.order_id])), '$80.00')
+        m.LoginPreferences.objects.create(user=self.user, hide_prices=True)
+        for url in [reverse('cakes'), reverse('cake-detail', args=[cake.pk]),
+                    reverse('order-detail', args=[cake.order_id])]:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(response, '$')
+                self.assertNotContains(response, 'Deposit recorded')
+                self.assertNotContains(response, 'Pricing and payment')
+                self.assertNotContains(response, 'Balance due')
+        self.assertContains(self.client.get(reverse('order-detail', args=[cake.order_id])), 'Happy birthday!')
+        self.client.force_login(self.office)
+        self.assertContains(self.client.get(reverse('cake-detail', args=[cake.pk])), '$80.00')
+
     def selection(self, order):
         order.refresh_from_db()
         last = order.accounting_exports.order_by('-pk').first()

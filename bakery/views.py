@@ -48,6 +48,7 @@ class OverviewOrderDateForm(forms.Form):
 
 
 @login_required
+@never_cache
 def dashboard(request):
     if is_accounting(request.user) and not is_office(request.user) and not is_production(request.user):
         return redirect('accounting')
@@ -68,23 +69,33 @@ def dashboard(request):
             ('Logins & access', 'Manage logins, roles, and customer assignments.', m.CustomerAccess.objects.filter(active=True).exists(), 'workspace-users'),
         ]
         completed = sum(check[2] for check in checks)
+        today = timezone.localdate()
         order_date_form = OverviewOrderDateForm(request.GET)
         status_definitions = [
             (m.OrderStatus.SUBMITTED, 'Submitted'),
             (m.OrderStatus.CONFIRMED, 'Confirmed'),
             (m.OrderStatus.PRODUCTION, 'Production'),
             (m.OrderStatus.READY_TO_PICK, 'Ready to pick'),
+            (m.OrderStatus.PICKED, 'Picked'),
+            (m.OrderStatus.LOADED, 'Loaded'),
+            (m.OrderStatus.OUT_FOR_DELIVERY, 'Out for delivery'),
             (m.OrderStatus.DELIVERED, 'Delivered'),
+            (m.OrderStatus.INVOICED, 'Invoiced'),
         ]
+        completed_statuses = [m.OrderStatus.DELIVERED, m.OrderStatus.INVOICED]
         orders_by_status = {status: [] for status, _ in status_definitions}
         if order_date_form.is_valid():
             overview_orders = m.Order.objects.filter(status__in=orders_by_status).select_related(
                 'customer', 'customer_location'
-            ).order_by('requested_delivery_date', 'created_at')
+            ).order_by('requested_delivery_date', 'created_at', 'pk')
             selected_delivery_date = order_date_form.cleaned_data['date']
             if selected_delivery_date:
                 overview_orders = overview_orders.filter(requested_delivery_date=selected_delivery_date)
+            else:
+                overview_orders = overview_orders.filter(
+                    ~Q(status__in=completed_statuses) | Q(requested_delivery_date=today))
             for order in overview_orders:
+                order.is_overdue = order.status not in completed_statuses and order.requested_delivery_date < today
                 orders_by_status[order.status].append(order)
         order_status_groups = [
             {'status': status, 'label': label, 'orders': orders_by_status[status],
@@ -96,7 +107,7 @@ def dashboard(request):
             'approval_count': m.Order.objects.filter(status=m.OrderStatus.SUBMITTED, requires_approval=True).count(),
             'order_date_form': order_date_form, 'order_status_groups': order_status_groups,
             'completed': completed, 'progress': round(completed / len(checks) * 100),
-            'changes': m.MasterDataChange.objects.select_related('actor').order_by('-created_at')[:5], 'today': timezone.localdate()})
+            'changes': m.MasterDataChange.objects.select_related('actor').order_by('-created_at')[:5], 'today': today})
     if is_production(request.user):
         return redirect('bake-plan')
     from bakery.services.access import orders_for
@@ -168,6 +179,7 @@ def products(request):
 
 
 @login_required
+@never_cache
 def catalog(request, pk):
     customer = get_object_or_404(customers_for(request.user), pk=pk, active=True)
     links = products_for(request.user, customer)

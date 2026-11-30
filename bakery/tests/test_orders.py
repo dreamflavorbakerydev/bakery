@@ -213,13 +213,23 @@ class OrderingTests(FoundationFixture):
         self.assertContains(response, 'data-can-order="false"')
         self.assertContains(response, 'No delivery dates available.')
 
-    def test_new_order_shows_and_indexes_product_id_mapping(self):
+    def test_new_order_hides_product_id_label_but_keeps_search_index(self):
         self.product.sku = 'TEST-SKU-17'
         self.product.save(update_fields=['sku'])
         m.ProductIdMapping.objects.create(product=self.product, external_product_id='101', sku=self.product.sku)
         response = self.client.get(reverse('order-new'), {'location': self.location.pk})
-        self.assertContains(response, 'Product ID 101')
+        self.assertNotContains(response, 'Product ID 101')
+        self.assertContains(response, 'SKU 0009')
         self.assertRegex(response.content.decode(), r'data-search="[^"]*\b101\b[^"]*"')
+        order = self.draft()
+        for hidden in [False, True]:
+            if hidden:
+                m.LoginPreferences.objects.create(user=self.user, hide_prices=True)
+            response = self.client.get(reverse('order-detail', args=[order.pk]))
+            self.assertContains(response, '<th>Product ID</th>', html=True)
+            self.assertContains(response, '<td>101</td>', html=True)
+            self.assertContains(response, '<th>SKU</th>', html=True)
+            self.assertNotContains(response, self.product.internal_product_code)
 
     def test_no_products_zero_negative_fractional_quantities(self):
         for qty in (0, -1, 1.5, 100001):
@@ -347,7 +357,8 @@ class OrderingTests(FoundationFixture):
         response = self.client.get(reverse('dashboard'), {'date': self.delivery.isoformat()})
         groups = response.context['order_status_groups']
         self.assertEqual([group['label'] for group in groups], [
-            'Submitted', 'Confirmed', 'Production', 'Ready to pick', 'Delivered'])
+            'Submitted', 'Confirmed', 'Production', 'Ready to pick', 'Picked', 'Loaded',
+            'Out for delivery', 'Delivered', 'Invoiced'])
         self.assertEqual(groups[0]['count'], 1)
         self.assertEqual(groups[0]['orders'][0].pk, second.pk)
         self.assertEqual(groups[1]['count'], 1)
@@ -363,6 +374,51 @@ class OrderingTests(FoundationFixture):
         orders_response = self.client.get(reverse('orders'))
         self.assertEqual(orders_response.context['scope'], 'pending')
         self.assertNotContains(orders_response, 'Status overview')
+
+    def test_overview_default_and_historical_scope_keep_all_outstanding_orders(self):
+        today = self.now.date()
+        completed = [m.OrderStatus.DELIVERED, m.OrderStatus.INVOICED]
+        excluded = [m.OrderStatus.DRAFT, m.OrderStatus.CANCELLED]
+        records = []
+        for offset in [-1, 0, 1]:
+            for status in m.OrderStatus.values:
+                records.append(m.Order(order_number=f'OV-{offset}-{status}', customer=self.customer,
+                    customer_location=self.location, requested_delivery_date=today + timedelta(days=offset),
+                    order_date=today, status=status, subtotal=21, total=21))
+        for index in range(14):
+            records.append(m.Order(order_number=f'OV-EXTRA-{index}', customer=self.customer,
+                customer_location=self.location, requested_delivery_date=today + timedelta(days=2),
+                order_date=today, status=m.OrderStatus.SUBMITTED, subtotal=21, total=21))
+        m.Order.objects.bulk_create(records)
+        original = list(m.Order.objects.order_by('pk').values())
+        self.client.force_login(self.office)
+        response = self.client.get(reverse('dashboard'))
+        groups = response.context['order_status_groups']
+        shown = [order for group in groups for order in group['orders']]
+        expected = {order.pk for order in records if order.status not in excluded and (
+            order.status not in completed or order.requested_delivery_date == today)}
+        self.assertEqual({order.pk for order in shown}, expected)
+        self.assertEqual(groups[0]['count'], 17)
+        for group in groups:
+            self.assertEqual(group['count'], len(group['orders']))
+            dates = [order.requested_delivery_date for order in group['orders']]
+            self.assertEqual(dates, sorted(dates))
+        self.assertContains(response, 'Showing all outstanding orders')
+        self.assertContains(response, 'Overdue', count=7)
+        self.assertTrue(all(order.is_overdue == (order.requested_delivery_date < today and order.status not in completed)
+                            for order in shown))
+        past = today - timedelta(days=1)
+        historical = self.client.get(reverse('dashboard'), {'date': past.isoformat()})
+        shown = [order for group in historical.context['order_status_groups'] for order in group['orders']]
+        self.assertEqual(len(shown), 9)
+        self.assertEqual({order.status for order in shown}, set(m.OrderStatus.values) - set(excluded))
+        self.assertTrue(all(order.requested_delivery_date == past for order in shown))
+        self.assertContains(historical, 'grouped by their current status')
+        self.assertNotContains(historical, 'Showing all outstanding orders')
+        invalid = self.client.get(reverse('dashboard'), {'date': 'bad'})
+        self.assertTrue(all(group['count'] == 0 for group in invalid.context['order_status_groups']))
+        self.assertContains(invalid, 'Choose a valid delivery date')
+        self.assertEqual(list(m.Order.objects.order_by('pk').values()), original)
 
     def test_reorder_uses_quantities_and_new_price(self):
         order = submit_order(self.user, self.draft(7).pk)
@@ -410,6 +466,46 @@ class OrderingTests(FoundationFixture):
         change_status(self.office, first.pk, m.OrderStatus.CANCELLED)
         response = self.client.get(reverse('bake-plan'), {'date': '2026-10-06', 'basis': 'delivery'})
         self.assertEqual(response.context['rows'][0]['quantity'], 4)
+
+    def test_bake_category_filters_totals_dates_and_preserves_navigation(self):
+        self.product.category = 'Bread'
+        self.product.save()
+        self.restricted.category = 'Cake DFB'
+        self.restricted.save()
+        m.ProductZonePrice.objects.create(product=self.restricted, zone=2, price=10, effective_date=date(2026, 1, 1))
+        m.Product.objects.create(internal_product_code='EMPTY-CATEGORY', product_name='No demand', category='Grocery')
+        first = create_draft(self.user, self.location.pk, self.delivery, {self.product.pk: 3, self.restricted.pk: 2})
+        submit_order(self.user, first.pk)
+        later = create_draft(self.user, self.location.pk, date(2026, 10, 8), {self.restricted.pk: 4})
+        submit_order(self.user, later.pk)
+        url = reverse('bake-plan')
+        for user in [self.office, self.production]:
+            self.client.force_login(user)
+            response = self.client.get(url, {'date': '2026-10-05', 'category': 'Bread'})
+            self.assertEqual(response.context['units_total'], 18)
+            self.assertEqual(response.context['product_count'], 1)
+            self.assertEqual(list(response.context['upcoming']), [date(2026, 10, 5)])
+            self.assertEqual(response.context['rows'][0]['trays'], 2)
+            self.assertNotContains(response, '<strong>Private pastry</strong>', html=True)
+            response = self.client.get(url, {'date': '2026-10-06', 'basis': 'delivery', 'category': 'Cake DFB'})
+            self.assertEqual(response.context['units_total'], 2)
+            self.assertEqual(list(response.context['upcoming']), [date(2026, 10, 6), date(2026, 10, 8)])
+            self.assertContains(response, 'category=Cake%20DFB')
+            self.assertContains(response, 'basis=delivery')
+            self.assertContains(response, 'name="category"')
+            self.assertEqual(response.context['filter_form']['category'].value(), 'Cake DFB')
+            response = self.client.get(url, {'date': '2026-10-05'})
+            self.assertEqual(response.context['units_total'], 20)
+            self.assertContains(response, '<th>Category</th>', html=True)
+            self.assertEqual([row['product'].pk for row in response.context['rows']],
+                             [self.product.pk, self.restricted.pk])
+            self.assertContains(response, '<td>Bread</td>', html=True)
+            self.assertContains(response, '<td>Cake DFB</td>', html=True)
+            for category in ['Grocery', 'Invalid category']:
+                response = self.client.get(url, {'date': '2026-10-05', 'category': category})
+                self.assertEqual(response.context['rows'], [])
+                self.assertEqual(response.context['units_total'], 0)
+            self.assertContains(response, 'Select a valid choice')
 
     def test_approval_demand_is_separate_until_approved(self):
         with patch('django.utils.timezone.now', return_value=self.now + timedelta(minutes=2)):
@@ -532,6 +628,7 @@ class OrderingTests(FoundationFixture):
             response = self.client.get(reverse('order-detail', args=[order.pk]))
             self.assertContains(response, '2 case of 6')
             self.assertContains(response, 'Originally ordered 5')
+            self.assertNotContains(response, self.product.internal_product_code)
             self.assertContains(response, '$42.00')
             self.assertContains(response, 'Fulfillment: Test bread 5')
             self.assertContains(response, 'Adjust fulfillment quantities', count=1 if user == self.office else 0)
@@ -539,6 +636,7 @@ class OrderingTests(FoundationFixture):
         self.client.force_login(self.office)
         response = self.client.get(reverse('bake-plan'), {'date': '2026-10-05'})
         self.assertEqual((response.context['rows'][0]['quantity'], response.context['units_total']), (2, 12))
+        self.assertNotContains(response, self.product.internal_product_code)
         response = self.client.get(reverse('order-new'), {'location': self.location.pk, 'reorder': order.pk})
         self.assertEqual(response.context['form'][f'qty_{self.product.pk}'].value(), 5)
 
