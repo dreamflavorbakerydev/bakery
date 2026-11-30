@@ -158,6 +158,15 @@ class WorkspaceTests(FoundationFixture):
         response = self.client.get(reverse('products'), {**params, 'sort': 'unknown-field'})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context['sort'], 'product')
+        response = self.client.get(reverse('products'), {**params, 'show_all': '1', 'page': 2})
+        self.assertEqual([p.pk for p in response.context['page']], [p.pk for p in products])
+        self.assertFalse(response.context['page'].has_other_pages())
+        self.assertContains(response, 'Show 30 per page')
+        self.assertContains(response, 'name="show_all" value="1"')
+        self.assertContains(response, 'show_all=1')
+        response = self.client.get(reverse('products'), {'q': 'No matching product here', 'show_all': '1'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.context['page']), 0)
 
     def test_customer_zone_is_required_in_custom_form(self):
         response = self.client.post(reverse('workspace-record-new', args=['customers']), {

@@ -167,12 +167,13 @@ def products(request):
         prices = current_period(m.ProductZonePrice.objects.filter(product_id=OuterRef('pk'), zone=zone), timezone.localdate())
         records = records.annotate(sort_price=Subquery(prices.order_by('-effective_date', '-pk').values('price')[:1]))
     records, sorting = sort_records(request, records, columns, 'product')
-    page = paginate(request, records)
+    show_all = request.GET.get('show_all') == '1'
+    page = Paginator(records, max(1, records.count())).get_page(1) if show_all else paginate(request, records)
     for product in page:
         by_zone = {price.zone: price.price for price in product.current_prices}
         product.display_prices = [by_zone.get(zone) for zone in range(1, 4)]
         product.display_product_ids = ', '.join(mapping.external_product_id for mapping in product.id_mappings.all())
-    return render(request, 'bakery/products.html', {'page': page, 'q': query, **sorting,
+    return render(request, 'bakery/products.html', {'page': page, 'q': query, 'show_all': show_all, **sorting,
         'categories': m.Product.objects.order_by('category').values_list('category', flat=True).distinct(),
         'category': category, 'product_count': m.Product.objects.count(),
         'review_count': m.ProductSourceRecord.objects.exclude(review_notes='').count()})
