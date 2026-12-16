@@ -150,6 +150,35 @@ class AccountingTests(FoundationFixture):
             headers = [cell.value for cell in sheet[4]]
             self.assertFalse(any('NetSuite' in str(value) for value in headers))
 
+    def test_customer_codes_are_frozen_for_each_order_and_line(self):
+        first, second = self.order(), self.order()
+        second.customer, second.customer_location = self.other, self.other_location
+        second.save()
+        self.customer.customer_code = '00042'
+        self.customer.save()
+        batch, content = create_export(self.office, 'data', selections=self.selections(first, second))
+        expected = {first.order_number: '00042', second.order_number: 'B001'}
+        rows = list(csv.DictReader(StringIO(content.decode('utf-8-sig'))))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(list(rows[0])[2:5], ['Customer', 'Customer code', 'Location'])
+        for row in rows:
+            self.assertEqual(row['Customer code'], expected[row['Order']])
+
+        self.customer.customer_code = None
+        self.customer.save()
+        self.assertEqual(repeat_download(self.office, batch.pk, 'data')[1], content)
+        _, excel = repeat_download(self.office, batch.pk, 'xlsx')
+        workbook = load_workbook(BytesIO(excel))
+        for sheet in workbook:
+            self.assertEqual([cell.value for cell in sheet[4][2:5]], ['Customer', 'Customer code', 'Location'])
+            for row in sheet.iter_rows(min_row=5):
+                self.assertEqual(row[3].value, expected[row[0].value])
+                self.assertEqual(row[3].number_format, '@')
+        workbook.close()
+
+        _, fresh = create_export(self.office, 'data', selections=self.selections(first))
+        self.assertEqual(next(csv.DictReader(StringIO(fresh.decode('utf-8-sig'))))['Customer code'], '')
+
     def test_location_is_the_selected_delivery_address_not_the_customer_name(self):
         self.customer.address = 'Wrong corporate address'
         self.customer.save()
@@ -180,8 +209,8 @@ class AccountingTests(FoundationFixture):
         self.assertNotIn('Wrong primary address', content.decode('utf-8-sig'))
         _, excel = repeat_download(self.office, batch.pk, 'xlsx')
         workbook = load_workbook(BytesIO(excel))
-        self.assertEqual(workbook['Orders']['D5'].value, '200 Delivery Ave, Newark, NJ 07102')
-        self.assertEqual(workbook['Line items']['D5'].value, '200 Delivery Ave, Newark, NJ 07102')
+        self.assertEqual(workbook['Orders']['E5'].value, '200 Delivery Ave, Newark, NJ 07102')
+        self.assertEqual(workbook['Line items']['E5'].value, '200 Delivery Ave, Newark, NJ 07102')
         response = self.client.get(reverse('accounting'), {'scope': 'all'})
         self.assertContains(response, '200 Delivery Ave, Newark, NJ 07102')
         selected.address = 'Changed after export'
@@ -214,12 +243,12 @@ class AccountingTests(FoundationFixture):
         self.assertEqual(workbook.sheetnames, ['Orders', 'Line items'])
         rows = list(workbook['Line items'].iter_rows(min_row=5, values_only=True))
         self.assertEqual(len(rows), 2)
-        bread = next(row for row in rows if row[7] == 'Test bread')
-        self.assertEqual((bread[8], bread[10], bread[11], bread[12]), ('0009', 5, 3, 2))
-        self.assertEqual((bread[15], bread[16], bread[17]), (21, 105, 63))
+        bread = next(row for row in rows if row[8] == 'Test bread')
+        self.assertEqual((bread[9], bread[11], bread[12], bread[13]), ('0009', 5, 3, 2))
+        self.assertEqual((bread[16], bread[17], bread[18]), (21, 105, 63))
         self.assertEqual(workbook['Line items'].freeze_panes, 'C5')
-        self.assertEqual(workbook['Orders']['I5'].value, 63)
-        self.assertEqual(workbook['Line items']['I5'].data_type, 's')
+        self.assertEqual(workbook['Orders']['J5'].value, 63)
+        self.assertEqual(workbook['Line items']['J5'].data_type, 's')
 
     def test_full_skus_and_mapped_product_ids_are_frozen_in_csv_and_excel(self):
         self.link.customer_sku = '669423598725'
@@ -242,19 +271,20 @@ class AccountingTests(FoundationFixture):
         _, excel = repeat_download(self.office, batch.pk, 'xlsx')
         workbook = load_workbook(BytesIO(excel))
         sheet = workbook['Line items']
-        self.assertEqual(sheet['J4'].value, 'Product ID')
-        self.assertEqual(sheet['J5'].value, '000101, 000102')
-        for coordinate, expected in [('I5', '669423598725'), ('I6', '000123456789')]:
+        self.assertEqual(sheet['K4'].value, 'Product ID')
+        self.assertEqual(sheet['K5'].value, '000101, 000102')
+        for coordinate, expected in [('J5', '669423598725'), ('J6', '000123456789')]:
             self.assertEqual(sheet[coordinate].value, expected)
             self.assertEqual(sheet[coordinate].data_type, 's')
             self.assertEqual(sheet[coordinate].number_format, '@')
-        self.assertEqual(sheet['R5'].value, 63)
+        self.assertEqual(sheet['S5'].value, 63)
         workbook.close()
 
     def test_legacy_snapshot_keeps_product_code_in_saved_and_alternate_formats(self):
         order = self.order()
         batch, _ = create_export(self.office, 'data', selections=self.selections(order))
         entry = batch.entries.get()
+        entry.snapshot.pop('customer_code')
         for line in entry.snapshot['lines']:
             line.pop('product_id')
             line['product_code'] = 'LEGACY-MASTER-CODE'
@@ -264,11 +294,14 @@ class AccountingTests(FoundationFixture):
         _, content = repeat_download(self.office, batch.pk, 'data')
         rows = list(csv.DictReader(StringIO(content.decode('utf-8-sig'))))
         self.assertEqual(rows[0]['Product code'], 'LEGACY-MASTER-CODE')
+        self.assertEqual(rows[0]['Customer code'], '')
         self.assertNotIn('Product ID', rows[0])
         _, excel = repeat_download(self.office, batch.pk, 'xlsx')
         workbook = load_workbook(BytesIO(excel))
-        self.assertEqual(workbook['Line items']['J4'].value, 'Product code')
-        self.assertEqual(workbook['Line items']['J5'].value, 'LEGACY-MASTER-CODE')
+        self.assertEqual(workbook['Line items']['K4'].value, 'Product code')
+        self.assertEqual(workbook['Line items']['K5'].value, 'LEGACY-MASTER-CODE')
+        for sheet in workbook:
+            self.assertIsNone(sheet[5][3].value)
         workbook.close()
 
     def test_all_matching_export_crosses_pagination_and_keeps_every_order_line(self):
@@ -389,7 +422,7 @@ class AccountingTests(FoundationFixture):
         self.assertEqual(len(rows), 2)
         self.assertTrue(all(Decimal(row['Fulfilled amount']) == 0 for row in rows))
         _, excel = repeat_download(self.office, zero.pk, 'xlsx')
-        self.assertEqual(load_workbook(BytesIO(excel))['Orders']['I5'].value, 0)
+        self.assertEqual(load_workbook(BytesIO(excel))['Orders']['J5'].value, 0)
 
     def test_generation_failure_rolls_back_export_and_download_history(self):
         order = self.order()
@@ -431,8 +464,8 @@ class AccountingTests(FoundationFixture):
         self.assertIn("'=1+1", content.decode('utf-8-sig'))
         _, content = repeat_download(self.office, batch.pk, 'xlsx')
         workbook = load_workbook(BytesIO(content))
-        self.assertEqual(workbook['Line items']['H5'].value, '=1+1')
-        self.assertEqual(workbook['Line items']['H5'].data_type, 's')
+        self.assertEqual(workbook['Line items']['I5'].value, '=1+1')
+        self.assertEqual(workbook['Line items']['I5'].data_type, 's')
 
     def test_invalid_date_filters_do_not_show_unfiltered_orders(self):
         self.order()

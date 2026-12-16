@@ -47,8 +47,8 @@ def default_list_state(location):
 
 @transaction.atomic
 def replace_default_products(user, location_id, product_ids, *, expected_state):
-    from bakery.services.access import locations_for
-    location = locations_for(user).filter(pk=location_id, active=True, customer__active=True).select_for_update(
+    from bakery.services.access import default_list_locations_for
+    location = default_list_locations_for(user).filter(pk=location_id, active=True, customer__active=True).select_for_update(
         of=('self',)).select_related('customer').first()
     if location is None:
         raise PermissionDenied
@@ -67,11 +67,11 @@ def replace_default_products(user, location_id, product_ids, *, expected_state):
 
 @transaction.atomic
 def update_default_product(user, location_id, product_id, action):
-    from bakery.services.access import locations_for
+    from bakery.services.access import default_list_locations_for
     if action not in ('add', 'remove'):
         raise ValidationError('Choose add or remove for the default list.')
     # Serialize updates per location, including the first creation of a shared list.
-    location = locations_for(user).filter(pk=location_id, active=True, customer__active=True).select_for_update(
+    location = default_list_locations_for(user).filter(pk=location_id, active=True, customer__active=True).select_for_update(
         of=('self',)).select_related('customer').first()
     if location is None:
         raise PermissionDenied

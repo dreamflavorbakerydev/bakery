@@ -21,7 +21,7 @@ from django.views.decorators.http import require_http_methods
 
 from bakery import models as m
 from bakery.forms import ImportForm, PersonalEmailForm
-from bakery.services.access import customers_for, is_office, is_production, is_accounting, locations_for, products_for
+from bakery.services.access import customers_for, is_office, is_production, is_accounting, locations_for, ordering_locations_for, products_for
 from bakery.services.delivery import available_delivery_dates
 from bakery.services.imports import ImportFailure, SCHEMAS, import_master_data
 from bakery.services.pricing import PricingBook, current_period
@@ -205,7 +205,9 @@ def catalog(request, pk):
             delivery.append((location, available_delivery_dates(customer, location)[:3], None))
         except ValidationError as exc:
             delivery.append((location, [], '; '.join(exc.messages)))
-    return render(request, 'bakery/catalog.html', {'customer': customer, 'rows': rows, 'page': page, 'q': query, 'delivery': delivery})
+    return render(request, 'bakery/catalog.html', {'customer': customer, 'rows': rows, 'page': page, 'q': query,
+        'ordering_ids': set(ordering_locations_for(request.user).filter(customer=customer).values_list('pk', flat=True)),
+        'delivery': delivery})
 
 
 @office_required

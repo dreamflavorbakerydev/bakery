@@ -9,7 +9,7 @@ from django.db import transaction, OperationalError
 from django.utils import timezone
 
 from bakery import models as m
-from bakery.services.access import locations_for, orders_for, is_office
+from bakery.services.access import ordering_locations_for, orders_for, is_office, production_read_only
 from bakery.services.delivery import validate_delivery_date, required_production_date
 from bakery.services.pricing import PricingBook
 
@@ -59,7 +59,7 @@ def order_lines(customer, delivery_date, quantities):
 @retry_locked
 @transaction.atomic
 def create_draft(user, location_id, delivery_date, quantities, po='', notes=''):
-    location = locations_for(user).select_related('customer').filter(pk=location_id, active=True, customer__active=True).first()
+    location = ordering_locations_for(user).select_related('customer').filter(pk=location_id).first()
     if not location:
         raise PermissionDenied
     eligibility = validate_delivery_date(location.customer, location, delivery_date)
@@ -87,9 +87,13 @@ def create_draft(user, location_id, delivery_date, quantities, po='', notes=''):
 @retry_locked
 @transaction.atomic
 def submit_order(user, pk):
+    if production_read_only(user):
+        raise PermissionDenied
     order = orders_for(user).select_for_update().select_related('customer', 'customer_location').get(pk=pk)
     if order.status != m.OrderStatus.DRAFT:
         return order  # Repeating the same submission never creates another order.
+    if not ordering_locations_for(user).filter(pk=order.customer_location_id, customer_id=order.customer_id).exists():
+        raise PermissionDenied
     eligibility = validate_delivery_date(order.customer, order.customer_location, order.requested_delivery_date)
     old_lines = list(order.items.all())
     lines = order_lines(order.customer, order.requested_delivery_date, {line.product_id: line.quantity for line in old_lines})

@@ -32,6 +32,120 @@ class OrderingTests(FoundationFixture):
     def draft(self, qty=3):
         return create_draft(self.user, self.location.pk, self.delivery, {self.product.pk: qty})
 
+    def test_production_reads_pending_and_completed_orders_across_customers(self):
+        pending = submit_order(self.user, self.draft().pk)
+        pending.notes = 'Leave at receiving desk'
+        pending.save()
+        completed = self.draft()
+        completed.customer, completed.customer_location = self.other, self.other_location
+        completed.status = m.OrderStatus.DELIVERED
+        completed.requested_delivery_date = self.delivery + timedelta(days=2)
+        completed.save()
+        draft = self.draft()
+        cancelled = submit_order(self.user, self.draft().pk)
+        change_status(self.office, cancelled.pk, m.OrderStatus.CANCELLED)
+        self.client.force_login(self.production)
+        url = reverse('orders')
+        page = self.client.get(url)
+        self.assertContains(page, f'href="{url}">Orders')
+        self.assertContains(page, 'Pending orders')
+        self.assertContains(page, 'Print orders')
+        self.assertContains(page, self.customer.customer_name)
+        self.assertContains(page, pending.order_number)
+        self.assertNotContains(page, completed.order_number)
+        history = self.client.get(url, {'scope': 'all'})
+        self.assertContains(history, self.other.customer_name)
+        self.assertContains(history, completed.order_number)
+        self.assertContains(history, pending.order_number)
+        for hidden in (draft, cancelled):
+            self.assertNotContains(history, hidden.order_number)
+            self.assertEqual(self.client.get(reverse('order-detail', args=[hidden.pk])).status_code, 404)
+        filtered = self.client.get(url, {'scope': 'all', 'date': completed.requested_delivery_date.isoformat()})
+        self.assertContains(filtered, completed.order_number)
+        self.assertNotContains(filtered, pending.order_number)
+        detail = self.client.get(reverse('order-detail', args=[pending.pk]))
+        self.assertContains(detail, 'Leave at receiving desk')
+        self.assertContains(detail, self.product.product_name)
+        self.assertContains(detail, 'Print order')
+        for response in (page, history, detail, self.client.get(reverse('order-detail', args=[completed.pk]))):
+            for text in ('$', 'New order', 'Reorder', 'Update order status', 'Adjust fulfillment quantities',
+                         '<th>Total</th>', '<th>Unit price</th>', 'Accounting export history'):
+                self.assertNotContains(response, text)
+
+    def test_production_assignments_do_not_grant_order_writes(self):
+        m.CustomerAccess.objects.create(user=self.production, customer=self.customer, location=self.location)
+        self.client.force_login(self.production)
+        draft = self.draft()
+        order = submit_order(self.user, self.draft().pk)
+        data = {'location': self.location.pk, 'delivery_date': self.delivery.isoformat(),
+                f'qty_{self.product.pk}': 1}
+        self.assertNotContains(self.client.get(reverse('order-detail', args=[order.pk])), 'Reorder')
+        self.assertEqual(self.client.get(reverse('order-new'), {**data, 'reorder': order.pk}).status_code, 403)
+        self.assertEqual(self.client.post(reverse('order-new'), data).status_code, 403)
+        self.assertEqual(self.client.get(reverse('order-prices'), data).status_code, 404)
+        self.assertEqual(self.client.get(reverse('default-list-editor'), data).status_code, 404)
+        self.assertEqual(self.client.post(reverse('order-default-product'), {
+            'location': self.location.pk, 'product': self.product.pk, 'action': 'add'}).status_code, 403)
+        self.assertEqual(self.client.post(reverse('order-submit', args=[draft.pk])).status_code, 403)
+        for status in (m.OrderStatus.CANCELLED, m.OrderStatus.CONFIRMED):
+            self.assertEqual(self.client.post(reverse('order-status', args=[order.pk]), {'status': status}).status_code, 403)
+        with self.assertRaises(PermissionDenied):
+            create_draft(self.production, self.location.pk, self.delivery, {self.product.pk: 1})
+        with self.assertRaises(PermissionDenied):
+            submit_order(self.production, draft.pk)
+        self.assertEqual(m.Order.objects.count(), 2)
+        draft.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual((draft.status, order.status), (m.OrderStatus.DRAFT, m.OrderStatus.SUBMITTED))
+
+    def test_staff_ordering_uses_active_location_assignments(self):
+        admin = get_user_model().objects.create_superuser('order-admin')
+        new = reverse('order-new')
+        data = {'location': self.location.pk, 'delivery_date': self.delivery.isoformat(),
+                f'qty_{self.product.pk}': 2}
+        for staff in (self.office, admin):
+            with self.subTest(user=staff.username):
+                self.client.force_login(staff)
+                page = self.client.get(reverse('orders'))
+                self.assertContains(page, f'href="{new}"', count=2)
+                self.assertContains(page, 'Print orders')
+                self.assertContains(self.client.get(new), 'No active locations assigned')
+                self.assertEqual(self.client.post(new, data).status_code, 404)
+                with self.assertRaises(PermissionDenied):
+                    create_draft(staff, self.location.pk, self.delivery, {self.product.pk: 2})
+
+                access = m.CustomerAccess.objects.create(user=staff, customer=self.customer, location=self.location)
+                self.assertRedirects(self.client.get(new), f'{new}?location={self.location.pk}')
+                catalog = self.client.get(reverse('catalog', args=[self.customer.pk]))
+                self.assertContains(catalog, 'Start an order', count=1)
+                self.assertEqual(self.client.get(new, {'location': self.second_location.pk}).status_code, 404)
+                m.CustomerAccess.objects.create(user=staff, customer=self.customer, location=self.second_location)
+                locations = self.client.get(new).context['locations']
+                self.assertCountEqual(locations, [self.location, self.second_location])
+
+                response = self.client.post(new, data)
+                order = m.Order.objects.get(created_by=staff)
+                detail = reverse('order-detail', args=[order.pk])
+                submit = reverse('order-submit', args=[order.pk])
+                self.assertRedirects(response, detail)
+                self.assertContains(self.client.get(detail), 'Submit order')
+                access.active = False
+                access.save()
+                self.assertNotContains(self.client.get(detail), 'Submit order')
+                self.assertEqual(self.client.post(submit).status_code, 403)
+                order.refresh_from_db()
+                self.assertEqual(order.status, m.OrderStatus.DRAFT)
+                access.active = True
+                access.save()
+                self.assertRedirects(self.client.post(submit), detail)
+                reorder = {'location': self.location.pk, 'reorder': order.pk}
+                self.assertEqual(self.client.get(new, reorder).status_code, 200)
+                access.active = False
+                access.save()
+                self.assertEqual(self.client.get(new, reorder).status_code, 404)
+                self.assertNotContains(self.client.get(detail), 'Reorder')
+                change_status(staff, order.pk, m.OrderStatus.CONFIRMED)
+
     def test_order_numbers_are_short_sequential_and_stable(self):
         first = self.draft()
         second = self.draft()
@@ -451,6 +565,7 @@ class OrderingTests(FoundationFixture):
         m.CustomerDeliveryRule.objects.create(customer=self.other, location=self.other_location, delivery_days=[1])
         m.CustomerProduct.objects.create(customer=self.other, product=self.product)
         m.ProductZonePrice.objects.create(product=self.product, zone=1, price=11, effective_date=date(2026, 1, 1))
+        m.CustomerAccess.objects.create(user=self.office, customer=self.other, location=self.other_location)
         second = create_draft(self.office, self.other_location.pk, self.delivery, {self.product.pk: 4})
         submit_order(self.office, second.pk)
         self.draft(99)  # Drafts never become bake demand.
@@ -637,6 +752,7 @@ class OrderingTests(FoundationFixture):
         response = self.client.get(reverse('bake-plan'), {'date': '2026-10-05'})
         self.assertEqual((response.context['rows'][0]['quantity'], response.context['units_total']), (2, 12))
         self.assertNotContains(response, self.product.internal_product_code)
+        m.CustomerAccess.objects.create(user=self.office, customer=self.customer, location=self.location)
         response = self.client.get(reverse('order-new'), {'location': self.location.pk, 'reorder': order.pk})
         self.assertEqual(response.context['form'][f'qty_{self.product.pk}'].value(), 5)
 

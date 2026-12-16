@@ -1,7 +1,7 @@
 {% extends 'bakery/base.html' %}{% load static %}
 {% block title %}Edit default list{% endblock %}
 {% block content %}
-<div class="page-heading"><div><span class="eyebrow">{{ location.customer.customer_name }} · {{ location.location_name }}</span><h1>Edit default list.</h1><p>Choose which products appear when you open your default list. Everyone ordering for this location shares the selection.</p></div><a class="button secondary" href="{% url 'order-new' %}?location={{ location.pk }}">Back to ordering</a></div>
+<div class="page-heading"><div><span class="eyebrow">{{ location.customer.customer_name }} · {{ location.location_name }}</span><h1>Edit default list.</h1><p>Choose which products appear when you open your default list. Everyone ordering for this location shares the selection.</p></div>{% if can_order %}<a class="button secondary" href="{% url 'order-new' %}?location={{ location.pk }}">Back to ordering</a>{% endif %}</div>
 <section class="card"><form method="post" id="default-list-editor">{% csrf_token %}<input type="hidden" name="location" value="{{ location.pk }}">{{ form.selection_token }}{{ form.non_field_errors }}{{ form.products.errors }}
 <div class="form-field"><label for="default-list-search">Find a product</label><input type="search" id="default-list-search" placeholder="Search name, SKU or product code"></div>
 <div class="default-list-toolbar"><p id="default-list-selection" role="status" aria-live="polite">{{ selected_count }} product{{ selected_count|pluralize }} selected</p><button type="button" class="button secondary" data-default-select="true">Select visible</button><button type="button" class="button secondary" data-default-select="false">Clear visible</button></div>

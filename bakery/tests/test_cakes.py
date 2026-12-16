@@ -200,6 +200,10 @@ class CakeTests(FoundationFixture):
         self.assertNotContains(response, 'Internal assembly note')
         self.assertNotContains(self.client.get(reverse('cake-detail', args=[cake.pk])), 'Internal assembly note')
         self.client.force_login(self.production)
+        response = self.client.get(reverse('order-detail', args=[cake.order_id]))
+        self.assertContains(response, 'Happy birthday!')
+        for text in ('$', 'Deposit recorded', 'Payment method', 'Payment due date', 'Internal assembly note'):
+            self.assertNotContains(response, text)
         response = self.client.get(reverse('bake-plan'), {'date': '2026-10-09'})
         self.assertContains(response, 'Blue birthday cake')
         self.assertContains(response, reverse('cake-detail', args=[cake.pk]))

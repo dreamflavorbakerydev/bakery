@@ -22,11 +22,12 @@ from bakery.services.access import is_accounting
 FORMATS = {'data': ('Accounting CSV', 'text/csv; charset=utf-8', 'items.csv'),
            'xlsx': ('Excel workbook', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx')}
 LEGACY_FORMATS = {'csv': ('Original legacy CSV', 'text/csv; charset=utf-8', 'netsuite.csv')}
-ITEM_HEADERS = ['Order', 'ExternalID', 'Customer', 'Location', 'Delivery date', 'Order date', 'PO / reference',
+ORDER_HEADERS = ['Order', 'ExternalID', 'Customer', 'Customer code', 'Location', 'Delivery date', 'Order date', 'PO / reference']
+LOCATION_HEADERS = ['Store name', 'Location ID', 'Store code', 'Store number', 'Address', 'City', 'State', 'ZIP']
+ITEM_HEADERS = [*ORDER_HEADERS,
                 'Product', 'SKU', 'Product ID', 'Ordered quantity', 'Fulfilled quantity', 'Short quantity',
                 'Unit', 'Pack size', 'Unit price', 'Ordered amount', 'Fulfilled amount',
-                'Order line ID', 'Store name', 'Location ID', 'Store code', 'Store number',
-                'Address', 'City', 'State', 'ZIP']
+                'Order line ID', *LOCATION_HEADERS]
 
 
 def require_accounting(user):
@@ -45,6 +46,11 @@ def delivery_location(snapshot):
     city_region = ', '.join(value.strip() for value in [snapshot.get('city', ''), region] if value.strip())
     address = ', '.join(value.strip() for value in [snapshot.get('address', ''), city_region] if value.strip())
     return address or snapshot.get('location', '')
+
+
+def order_columns(order):
+    return [order['order_number'], order['external_id'], order['customer'], order.get('customer_code', ''),
+            delivery_location(order), order['delivery_date'], order['order_date'], order['po']]
 
 
 def location_columns(snapshot):
@@ -103,7 +109,8 @@ def snapshot_order(order):
     if not lines or total != order.total:
         raise ValidationError(f'{order.order_number} has inconsistent totals. Review the order before exporting.')
     return {'id': order.pk, 'order_number': order.order_number, 'external_id': f'DFB-ORDER-{order.pk}',
-        'customer': order.customer.customer_name, 'location': order.customer_location.location_name,
+        'customer': order.customer.customer_name, 'customer_code': order.customer.customer_code or '',
+        'location': order.customer_location.location_name,
         **snapshot_location(order.customer_location),
         'delivery_date': order.requested_delivery_date.isoformat(), 'order_date': order.order_date.isoformat(),
         'po': order.customer_po_number, 'revision': order.fulfillment_revision,
@@ -114,8 +121,7 @@ def snapshot_order(order):
 def item_rows(snapshots):
     for order in snapshots:
         for line in order['lines']:
-            yield [order['order_number'], order['external_id'], order['customer'], delivery_location(order),
-                order['delivery_date'], order['order_date'], order['po'], line['product'], line['sku'],
+            yield [*order_columns(order), line['product'], line['sku'],
                 line.get('product_id', line.get('product_code', '')), line['ordered'], line['fulfilled'], line['ordered'] - line['fulfilled'],
                 line['unit'], line['pack_size'], Decimal(line['unit_price']), Decimal(line['ordered_amount']),
                 Decimal(line['amount']), str(line['id']), *location_columns(order)]
@@ -132,7 +138,7 @@ def item_headers(snapshots):
     # Alternate formats of historical batches must describe their saved identifiers.
     if any('product_id' not in line and 'product_code' in line
            for order in snapshots for line in order['lines']):
-        headers[9] = 'Product code'
+        headers[headers.index('Product ID')] = 'Product code'
     return headers
 
 
@@ -193,13 +199,11 @@ def make_excel(batch, snapshots):
             target.row_dimensions[count].height = max(30, min(100, max(len(str(value)) // 22 + 1 for value in row) * 15))
             target.append(cells)
         target.auto_filter.ref = f'A4:{get_column_letter(len(headers))}{count}'
-    order_rows = ([order['order_number'], order['external_id'], order['customer'], delivery_location(order),
-        order['delivery_date'], order['order_date'], order['po'], Decimal(order['ordered_total']),
+    order_rows = ([*order_columns(order), Decimal(order['ordered_total']),
         Decimal(order['total']), *location_columns(order)] for order in snapshots)
-    sheet('Orders', ['Order', 'ExternalID', 'Customer', 'Location', 'Delivery date', 'Order date', 'PO / reference',
-                     'Ordered amount', 'Fulfilled amount', 'Store name', 'Location ID', 'Store code', 'Store number',
-                     'Address', 'City', 'State', 'ZIP'], order_rows, (8, 9), (5, 6))
-    sheet('Line items', item_headers(snapshots), item_rows(snapshots), (16, 17, 18), (5, 6))
+    sheet('Orders', [*ORDER_HEADERS,
+                     'Ordered amount', 'Fulfilled amount', *LOCATION_HEADERS], order_rows, (9, 10), (6, 7))
+    sheet('Line items', item_headers(snapshots), item_rows(snapshots), (17, 18, 19), (6, 7))
     output = io.BytesIO()
     workbook.save(output)
     return output.getvalue()
@@ -259,7 +263,7 @@ def create_export(user, file_format, *, selections=None, filters=None, expected_
             order._prefetched_objects_cache.clear()
     batch = m.AccountingExport.objects.create(created_by=user, created_by_name=user_name(user),
         order_count=len(orders), total=sum((Decimal(order['total']) for order in snapshots), Decimal('0')),
-        settings_snapshot={'schema_version': 2})
+        settings_snapshot={'schema_version': 3})
     m.AccountingExportOrder.objects.bulk_create([m.AccountingExportOrder(batch=batch, order=order,
         fulfillment_revision=order.fulfillment_revision, snapshot=snapshot) for order, snapshot in zip(orders, snapshots)], batch_size=200)
     content = _file_content(batch, snapshots, file_format)

@@ -16,7 +16,10 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from django.views.decorators.cache import never_cache
 
 from bakery import models as m
-from bakery.services.access import locations_for, orders_for, is_office, is_production, can_view_prices
+from bakery.services.access import (
+    default_list_locations_for, ordering_locations_for, orders_for, is_office, is_production,
+    can_view_prices, production_read_only,
+)
 from bakery.services.delivery import available_delivery_dates
 from bakery.services.orders import (
     create_draft, submit_order, change_status, update_fulfillment, TRANSITIONS, FULFILLMENT_STATUSES,
@@ -70,7 +73,7 @@ def default_list_editor(request):
     chosen = request.POST.get('location', '') if request.method == 'POST' else request.GET.get('location', '')
     if not chosen.isdecimal():
         raise Http404
-    location = get_object_or_404(locations_for(request.user).select_related('customer'),
+    location = get_object_or_404(default_list_locations_for(request.user).select_related('customer'),
         pk=chosen, active=True, customer__active=True)
     links = catalog_links(location.customer)
     state = default_list_state(location)
@@ -93,6 +96,7 @@ def default_list_editor(request):
             return redirect(reverse('default-list-editor') + f'?location={location.pk}')
     selected = set(form['products'].value() or [])
     return render(request, 'bakery/default_list_editor.html', {'form': form, 'location': location,
+        'can_order': ordering_locations_for(request.user).filter(pk=location.pk).exists(),
         'rows': [(link, str(link.product_id) in selected) for link in links], 'selected_count': len(selected)})
 
 
@@ -112,12 +116,23 @@ class FulfillmentForm(forms.Form):
 @login_required
 @never_cache
 def new_order(request):
-    locations = locations_for(request.user).filter(active=True, customer__active=True).select_related('customer')
+    if production_read_only(request.user):
+        raise PermissionDenied
+    locations = ordering_locations_for(request.user).select_related('customer')
     chosen = request.POST.get('location') if request.method == 'POST' else request.GET.get('location')
     if not chosen:
         if locations.count() == 1:
             return redirect(f'{request.path}?location={locations.first().pk}')
         return render(request, 'bakery/order_locations.html', {'locations': locations})
+    prior = None
+    reorder = request.GET.get('reorder')
+    if reorder:
+        if not reorder.isdigit() or not chosen.isdigit():
+            raise Http404
+        prior = get_object_or_404(orders_for(request.user), pk=reorder, customer_location_id=chosen)
+        custom_cake = m.CakeRequest.objects.filter(order=prior).first()
+        if custom_cake:
+            return redirect(reverse('cake-new') + f'?repeat={custom_cake.pk}')
     location = get_object_or_404(locations, pk=chosen) if str(chosen).isdigit() else None
     if not location:
         raise PermissionDenied
@@ -138,14 +153,7 @@ def new_order(request):
     for link in links:
         link.product.mapped_product_ids = mapped_ids[link.product_id]
     initial = {}
-    reorder = request.GET.get('reorder')
-    if reorder:
-        if not reorder.isdigit():
-            raise Http404
-        prior = get_object_or_404(orders_for(request.user), pk=reorder, customer_location=location)
-        custom_cake = m.CakeRequest.objects.filter(order=prior).first()
-        if custom_cake:
-            return redirect(reverse('cake-new') + f'?repeat={custom_cake.pk}')
+    if prior:
         allowed = {link.product_id for link in links}
         removed = []
         for line in prior.items.all():
@@ -211,8 +219,7 @@ def order_prices(request):
     chosen = request.GET.get('location', '')
     if not chosen.isdecimal():
         raise Http404
-    location = get_object_or_404(locations_for(request.user).select_related('customer'),
-        pk=chosen, active=True, customer__active=True)
+    location = get_object_or_404(ordering_locations_for(request.user).select_related('customer'), pk=chosen)
     try:
         day = forms.DateField().clean(request.GET.get('date'))
         dates = available_delivery_dates(location.customer, location, horizon=60)
@@ -242,10 +249,8 @@ def order_list(request):
         records = records.filter(requested_delivery_date=form.cleaned_data['date'])
     elif form.errors:
         records = records.none()
-    office = is_office(request.user)
-    status_filter = 'all'
-    status_groups = []
-    scope = request.GET.get('scope', 'pending' if office else 'all')
+    staff_view = is_office(request.user) or is_production(request.user)
+    scope = request.GET.get('scope', 'pending' if staff_view else 'all')
     if scope == 'pending':
         records = records.exclude(status__in=[m.OrderStatus.DRAFT, m.OrderStatus.CANCELLED, m.OrderStatus.DELIVERED, m.OrderStatus.INVOICED])
     elif scope == 'approval':
@@ -254,13 +259,13 @@ def order_list(request):
         scope = 'all'
     delivery_sort = '-requested_delivery_date' if scope == 'all' else 'requested_delivery_date'
     records = records.order_by(delivery_sort, '-created_at', '-pk')
-    totals = records.aggregate(value=Sum('total'))
+    total = (records.aggregate(value=Sum('total'))['value'] or Decimal('0')) if can_view_prices(request.user) else None
     if not form.errors and not request.GET.get('date') and scope in ('all', 'pending'):
         mark_orders_seen(request.user, opened_at)
     return render(request, 'bakery/orders.html', {'page': paginate(request, records), 'filter_form': form,
         'scope': scope,
         'selected_date': form.cleaned_data.get('date') if form.is_valid() else None,
-        'order_count': records.count(), 'order_total': totals['value'] or Decimal('0')})
+        'order_count': records.count(), 'order_total': total, 'staff_view': staff_view})
 
 
 @require_GET
@@ -289,9 +294,11 @@ def _order_detail_response(request, order, fulfillment_form=None, status=200):
     display_notes = order.notes
     if custom_cake and not can_view_prices(request.user):
         from bakery.services.cakes import order_notes
-        display_notes = order_notes(custom_cake, include_prices=False)
+        display_notes = order_notes(custom_cake, include_prices=False, include_payment=not production_read_only(request.user))
     return render(request, 'bakery/order_detail.html', {'order': order, 'lines': lines,
         'custom_cake': custom_cake, 'display_notes': display_notes,
+        'can_order': ordering_locations_for(request.user).filter(
+            pk=order.customer_location_id, customer_id=order.customer_id).exists(),
         'actions': actions, 'changes': order.changes.select_related('user').order_by('-created_at'),
         'fulfillment_form': fulfillment_form, 'fulfillment_rows': rows}, status=status)
 
@@ -321,6 +328,8 @@ def order_fulfillment(request, pk):
 @require_POST
 @login_required
 def order_submit(request, pk):
+    if production_read_only(request.user):
+        raise PermissionDenied
     get_object_or_404(orders_for(request.user), pk=pk)
     try:
         order = submit_order(request.user, pk)

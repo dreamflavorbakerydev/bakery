@@ -63,11 +63,13 @@ def submit_request(user, data, submission_key):
     return cake
 
 
-def order_notes(cake, *, include_prices=True):
+def order_notes(cake, *, include_prices=True, include_payment=True):
     labels = {name: field.label or name.replace('_', ' ').capitalize()
         for name, field in CakeRequestForm(user=cake.reviewed_by, instance=cake).fields.items()}
     parts = [f'Custom cake request {cake.reference}', f'Needed: {cake.date_needed}']
     for key, value in cake.details.items():
+        if not include_payment and key in ('payment_method', 'payment_due_date'):
+            continue
         if value not in ('', None, False):
             if key == 'pickup_time':
                 value = cake.pickup_time_display
